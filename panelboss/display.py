@@ -211,7 +211,7 @@ SMTO_ABORTIFHUNG = 0x0002     # was mis-named SMTO_NORMAL since first
 SMTO_TIMEOUT_MS = 1500
 
 SM_XVIRTUALSCREEN = 76
-SM_CYVIRTUALSCREEN = 77
+SM_YVIRTUALSCREEN = 77
 SM_CXVIRTUALSCREEN = 78
 SM_CYVIRTUALSCREEN = 79
 
@@ -1007,7 +1007,7 @@ def foreground_is_fullscreen():
     if not u32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return False
     x = u32.GetSystemMetrics(SM_XVIRTUALSCREEN)
-    y = u32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    y = u32.GetSystemMetrics(SM_YVIRTUALSCREEN)
     width = u32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
     height = u32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
     return (rect.left, rect.top, rect.right - rect.left,

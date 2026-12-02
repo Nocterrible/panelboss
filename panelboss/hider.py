@@ -139,6 +139,25 @@ def _autohide_on():
     return taskbar.flag_note().startswith("autohide")
 
 
+def _covered_bars():
+    """Set of bar shorts (monitor ids) whose whole monitor is currently
+    blanketed by a fullscreen-class foreground window (reuses
+    gaming_watch.covers - the app's existing structural fullscreen
+    classifier; identity by rect, never by title). Fail-open: an eye
+    hiccup answers empty set = no cover = strip holds position."""
+    try:
+        from . import wm, gaming_watch
+        fg = wm.foreground()
+        if not fg:
+            return set()
+        return {fg["monitor"]} if gaming_watch.covers(fg, wm.monitors()) \
+            else set()
+    except Exception:
+        log.debug("cover probe refused; the strip holds position",
+                  exc_info=True)
+        return set()
+
+
 class Strips:
     """Pure FSM. eyes() -> list of [short, rect]; paint/unpaint take
     (short, rect); now() is the monotonic clock - tests inject a ladder.
@@ -150,11 +169,12 @@ class Strips:
     eyes, no painting."""
 
     def __init__(self, eyes, paint, unpaint, cursor, now, caret=None,
-                 confess=None):
+                 confess=None, covered=None):
         self._eyes, self._paint, self._unpaint = eyes, paint, unpaint
         self._cursor, self._now = cursor, now
         self._caret = caret or (lambda: False)
         self._confess = confess or (lambda: False)
+        self._covered = covered or (lambda: set())
         self._st = {}                       # short -> {withdrawn, out_since}
         self._confessed = False
 
@@ -185,13 +205,18 @@ class Strips:
             for short, (x, y, w, hh) in bars.items():
                 if x <= pt[0] < x + w and y <= pt[1] < y + hh:
                     hover.add(short)
+        try:
+            cov = self._covered() if h.get("on") else set()
+        except Exception:
+            cov = set()
         for short, rect in bars.items():
             if not rows.get(short, False):  # the opt-in law: an off row
                 self._retire(short)         # never owns a strip
                 continue
             st = self._st.setdefault(short, {"withdrawn": False,
                                              "out_since": None})
-            if short in hover or (reveal == "all" and hover):
+            if short in hover or (reveal == "all" and hover) \
+                    or short in cov:
                 if not st["withdrawn"]:
                     self._unpaint(short, rect)   # bar bared for use
                     st["withdrawn"] = True
@@ -334,7 +359,8 @@ def boot():
     global _strips
     paint, unpaint = _tk_painter()
     _strips = Strips(_bars, paint, unpaint, _cursor, time.monotonic,
-                     caret=_caret_in_bars, confess=_autohide_on)
+                     caret=_caret_in_bars, confess=_autohide_on,
+                     covered=_covered_bars)
 
 
 def autohide():
