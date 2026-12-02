@@ -53,6 +53,18 @@ log = logging.getLogger("camera")
 # is double that and then some; a slow eye must not pin forever
 OPEN_GRACE_SEC = 90
 
+# a broken door (the black-hole/undead device whose native DSHOW open
+# raises inside OpenCV - the div-zero/AV faulthandler family) would
+# otherwise re-enter the native open every ~2 s poll forever, dumping a
+# stack + an open/publish pair each time (the ~4k-lines-per-1MB-log
+# storm). A repeatedly-failing index backs off EXPONENTIALLY to this
+# floor: after OPEN_BACKOFF_N consecutive dead opens the next re-probe
+# waits OPEN_BACKOFF_BASE s, doubling per further death up to
+# OPEN_BACKOFF_FLOOR (so a dead eye is re-probed at most every 5 min).
+OPEN_BACKOFF_N = 3        # consecutive dead opens before an index backs off
+OPEN_BACKOFF_BASE = 60.0  # first backoff window, seconds
+OPEN_BACKOFF_FLOOR = 300.0  # exponential ceiling (re-probe at most every 5 min)
+
 # a slow driver OPEN is not a reason for the whole subsystem to wedge:
 # the NVIDIA driver's measured open window is 16-27 s (38 s for one
 # enumeration), so a 30 s deadline sits just above it - a healthy open
@@ -865,6 +877,15 @@ class AsyncOpener:
                                        # shipped fail-closed contract -
                                        # a dead open is not an opening
                                        # eye (publish clears it)
+        self._fails = {}               # index -> [consecutive_deaths,
+                                       # backoff_until_monotonic]: the
+                                       # bounded-retry brake for a door
+                                       # that keeps dying at the native
+                                       # open (same monotonic idiom as
+                                       # _bad_doors). OpenAsync that
+                                       # lands clears it; invalidate()
+                                       # and the whole-set rearm() reset
+                                       # it
         self.gen = 0                   # invalidate() bumps it: every
                                        # open still in flight goes STALE
         self.lock = threading.Lock()
@@ -884,19 +905,27 @@ class AsyncOpener:
             cam = self._lookup(index)
             if cam is not None and cam.is_open():
                 return cam
+            now = time.monotonic()
+            rec = self._fails.get(index)
+            if rec is not None and now < rec[1]:
+                return None            # backing off: no worker, no spawn,
+                                       # no "opening" line, no re-pin.
+                                       # The caller sees an eye that is
+                                       # neither open nor spawning, so
+                                       # the vote abstains/fail-closes
+                                       # exactly as for a failed eye
             if index in self.dropped:
                 return None            # grace already ran THIS lease:
                                        # no respawn, no fresh pin
             if self.inflight.get(index) is not None:
                 return None            # an open for this eye is running
             gen = self.gen
-            now = time.monotonic()
             th = threading.Thread(target=self._bg,
                                   args=(index, gen, deadline),
                                   daemon=True, name="cam-open-%s" % index)
             self.inflight[index] = _OpenJob(th, deadline,
                                             deadline - now, now)
-        log.info("camera %d opening in background", index)
+        log.debug("camera %d opening in background", index)
         try:
             th.start()
         except Exception:              # thread exhaustion (or a policy
@@ -937,6 +966,8 @@ class AsyncOpener:
                                        # and every later tick queues on
                                        # an eye that will never publish
         me = threading.current_thread()
+        recovered = False              # this landing cleared a live backoff
+        enter = None                   # (deaths, window) on the Nth death
         try:
             with self.lock:
                 job = self.inflight.get(index)
@@ -948,19 +979,35 @@ class AsyncOpener:
                 if cam is not None and not stale:
                     self._store(index, cam)
                     self.failed.discard(index)       # the eye lives again
+                    was = self._fails.pop(index, None)
+                    recovered = was is not None and was[1] > 0.0
                 elif cam is None and mine:
                     self.failed.add(index)           # the open DIED at the
                     # factory: the next vote can tell a dead eye from an
                     # opening one (the single desk keeps its fail-closed
                     # vote; a replaced row belongs to whoever replaced it)
+                    rec = self._fails.setdefault(index, [0, 0.0])
+                    rec[0] += 1
+                    if rec[0] >= OPEN_BACKOFF_N:
+                        win = min(OPEN_BACKOFF_FLOOR,
+                                  OPEN_BACKOFF_BASE
+                                  * (2 ** (rec[0] - OPEN_BACKOFF_N)))
+                        rec[1] = time.monotonic() + win
+                        if rec[0] == OPEN_BACKOFF_N:
+                            enter = (rec[0], win)    # ONE line per entry
+            if recovered:
+                log.info("camera %d: open recovered; backoff cleared", index)
+            if enter is not None:
+                log.info("camera %d: %d failed opens, backing off %.0f s",
+                         index, enter[0], enter[1])
             if cam is not None:
                 if stale:
                     cam.release()
                     log.info("camera %d open went stale; released its own"
                              " handle", index)
                 else:
-                    log.info("camera %d open published after %.1f s",
-                             index, time.monotonic() - t0)
+                    log.debug("camera %d open published after %.1f s",
+                              index, time.monotonic() - t0)
         finally:
             if fatal is not None:     # a BaseException still propagates:
                 raise fatal            # the daemon dies, but only after its
@@ -1010,6 +1057,8 @@ class AsyncOpener:
             self.gen += 1
             self.dropped.clear()
             self.failed.clear()
+            self._fails.clear()        # a device-change event fully resets
+                                       # the backoff (mission C.2)
 
     def rearm(self, index=None):
         """Attach-time amnesty: clear the grace tombstones WITHOUT the
@@ -1019,10 +1068,15 @@ class AsyncOpener:
         a real release landed). index=... : a VOTED eye surrenders only
         its own tombstone (gate LOW: whole-set here let a sibling's
         vote respawn a grace-dropped eye's pin loop - the loop the
-        tombstone exists to end); None = amnesty for all (lease attach)."""
+        tombstone exists to end); None = amnesty for all (lease attach).
+        The backoff record follows the same index-vs-None rule: a fresh
+        lease attach (None) clears it, but a per-eye vote rearm does NOT
+        - otherwise the vote's every-poll rearm would defeat the brake
+        and the open/publish storm would return."""
         with self.lock:
             if index is None:
                 self.dropped.clear()
+                self._fails.clear()    # fresh lease = fresh chance
             else:
                 self.dropped.discard(index)
 
