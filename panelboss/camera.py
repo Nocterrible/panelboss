@@ -22,6 +22,10 @@ that shared state. The known seam paid its first dividend Oct 12: the
 async-open lifecycle came out of the Rotor into AsyncOpener, shared
 with the single-camera preview lease (the owner's reopen spiral hit both
 seams). Rotor+camera basics remain the split candidates.
+Growth, Dec 2 (1300 -> 1363): the failed-open BACKOFF stayed inside
+AsyncOpener on purpose - it is the class's own lock, record and respawn
+gate (the gate's HIGH fix is two expressions there); a split now would
+move the brake from the lock that serializes it for no reader's gain.
 """
 
 from __future__ import annotations

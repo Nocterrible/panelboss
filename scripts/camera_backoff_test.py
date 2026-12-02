@@ -13,7 +13,11 @@ what is pinned. Proves:
   (c) a recovered open publishes, clears the record, and logs once;
   (d) invalidate() (device change) clears the backoff immediately;
   (e) a PER-INDEX rearm (what the vote calls every poll) does NOT clear
-      the backoff - otherwise the vote would defeat the brake.
+      the backoff - otherwise the vote would defeat the brake;
+  (f) the storm-pair demotion is pinned by LEVEL (an INFO revert fails);
+  (g) the exponential legs double 1:2:4:8 from OPEN_BACKOFF_BASE;
+  (h) a death INSIDE a live window never SHORTENS it (max());
+  (i) the window clamps at OPEN_BACKOFF_FLOOR.
 """
 import logging
 import os

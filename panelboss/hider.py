@@ -148,8 +148,11 @@ def _covered_bars():
 
     Fullscreen-class here means STRUCTURAL: the foreground rect
     blankets the whole monitor (COVER_FUDGE), which is exactly the set
-    of windows that hide the taskbar; a MAXIMIZED window is not
-    fullscreen-class (it does not cover the bar). This is deliberately
+    of windows that hide the taskbar; a MAXIMIZED window with a
+    VISIBLE bar is not fullscreen-class (the bar outrects it - pinned
+    by hider_test #30; under autohide the work area IS the monitor and
+    a maximized window does blanket, and retreating then is moot
+    because the bar is hidden anyway). This is deliberately
     NOT bound to [guards].fullscreen or fso_apps - those are the
     power-broadcast guard's vocabulary (they gate SC_MONITORPOWER),
     while the strip's cover duty is geometric: if the window hides the
