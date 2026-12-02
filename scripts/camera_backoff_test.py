@@ -31,9 +31,12 @@ logging.basicConfig(level=logging.DEBUG,
 
 class Grab(logging.Handler):
     msgs = []
+    levels = []                        # (levelno, message): the LEVEL pin
 
     def emit(self, record):
-        Grab.msgs.append(record.getMessage())
+        msg = record.getMessage()
+        Grab.msgs.append(msg)
+        Grab.levels.append((record.levelno, msg))
 
 
 logging.getLogger("camera").addHandler(Grab())
@@ -46,6 +49,14 @@ def saw(sub):
 
 def count(sub):
     return sum(1 for m in Grab.msgs if sub in m)
+
+
+def storm_levels():
+    """Every captured `opening in background` / `open published after`
+    record as (levelno, message) - the storm pair whose demotion this
+    file now pins by LEVEL, not mere presence."""
+    return [(lv, m) for lv, m in Grab.levels
+            if "opening in background" in m or "open published after" in m]
 
 
 GRAY = np.full((180, 320, 3), 128, np.uint8)
@@ -172,5 +183,16 @@ b3 = fac3.builds
 op3.rearm(IDX)                       # the vote's every-poll rearm
 op3.open_async(IDX)
 check(fac3.builds == b3, "a per-index rearm defeated the brake")
+
+# (f) the storm-pair demotion is pinned by LEVEL, not merely by presence:
+# every `opening in background` / `open published after` line emitted
+# across the failing/backing-off sequence (and its recovery) must have
+# arrived at DEBUG. A revert to INFO - which would leave the presence
+# assertions above green - fails HERE.
+_storm = storm_levels()
+check(_storm and all(lv == logging.DEBUG for lv, _m in _storm),
+      "a storm line arrived above DEBUG (INFO revert not caught): %r"
+      % [(logging.getLevelName(lv), m) for lv, m in _storm
+         if lv != logging.DEBUG])
 
 print("CAMERA BACKOFF TESTS OK (%d)" % N)
