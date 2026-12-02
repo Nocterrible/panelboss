@@ -2426,3 +2426,67 @@ GX class for good.
   re-verified on main checkout; a36154d..c079d1a pushed.
 - PENDING: desk install (same-version /i replace) carries this +
   the Nov 18 teardown guard; log retention bump (3->7) banked.
+
+
+## v0.3.8 ship (Dec 2): tombstones retired, venv was a junction
+
+- SHIPPED: annotated tag v0.3.8 -> 3a5e3e1; release
+  https://github.com/Nocterrible/panelboss/releases/tag/v0.3.8
+  (draft:false prerelease:false). LINEAGE vs the Oct 29 pair: msi
+  8DD228EF986C025973A27A51D3A7ECC6A8E77360A2B1244C39E6EE518842FD7B
+  (was 92504E4B8B7DF4762B9ADF790C437333ACC69CD5A1AF8E1C088DCAE89A86076C);
+  zip DEFAEC87705BB78DC9810309933A35BC376171ECC37F4580248F989B6057A5FD
+  (was c0ab7811bc8c968d0bc6937bb1ab5c54b81e70dd9cb319f35a6bc6bde640f1e1).
+  GitHub assets[].digest present and matching local Get-FileHash on both -
+  the updater's refuse-on-absent clause stays satisfied. Push order by gate
+  NOTE 3: master + tag pushed, release created (assets live), THEN the remote
+  ui-1c-reskin delete - the CTA's 404 window is bounded by the seconds between
+  push and release-create (Pages lag swallows it; the updater never reads the
+  CTA). Remote holds master + tags only.
+- GAUNTLET: attempt 3 = 'ALL GREEN (complete)' exit 0, tip-stamped clean,
+  window+guard sections executed, no mid-run respawn (app-log gap
+  14:01->14:50 + CIM agree: desk down through the whole run). Attempts 1-2
+  DEGRADED, cause below. PanelBoss-PowerRequests is not an app respawner:
+  action is power_dump.bat, daily 03:07 (schtasks /query); a fire inside the
+  suite window remains unattributed (the record now shows this wave's own
+  15:03 /run probe, which overwrote it - the unnamed writer was us, earlier).
+  Desk relaunched after every attempt; the ship chain is a plain
+  behind->download->digest->msiexec /qn upgrade for the installed 0.3.7 (the
+  same-version replace door stays shut). DESK STATE: still 0.3.7 (pid 299032,
+  boot 14:50:24) - the 0.3.8 install is the owner's Check-for-Updates click,
+  by design; nothing was installed on this box by this wave.
+- CORRECTION (overlays the Oct 28 BUILD HAZARD NOTED above): the venv was
+  never a copy and cv2 never resolved through an absolute path. .venv is a
+  JUNCTION to ICU-PresenceDetector\.venv (original predates the tombstones;
+  its creation date is unrecoverable - this wave's
+  reseat 12/2 ~14:34 re-stamped it; Oct 11 survives only as inference from
+  4db2db9's message) - and
+  ICU-PresenceDetector is the repo's PRIMARY worktree (.git lives there), not
+  a dead twin; panelboss-reskin and panelboss-rescue were the linked ones.
+  The tombstone rename broke the junction (all paths INTO .venv ENOENT; the
+  runner's '&' threw per suite -> the DEGRADED), that is all. cv2 config.py
+  carries only relative LOADER_DIR paths; a full text census of the venv found
+  two fossil VIRTUAL_ENV lines (Scripts\activate, Scripts\activate.bat) -
+  cosmetic while nobody activates, a dead PATH if someone does
+  (Activate.ps1 computes from $PSScriptRoot and is clean). Probe then fix:
+  force-reinstall opencv-python==5.0.0.93 (the GUI dist is what is installed -
+  NOT -headless; the probe, 13:39), import + VideoCapture green; RESEAT not
+  rebuild: rmdir (link only; NEVER rd /s on a junction - it follows into the
+  target, node_modules class inverted) + mklink /J to
+  ICU-PresenceDetector.retired\.venv. Zero packages lost; the reseat itself
+  cost zero installs. DEBT for the next wave: a real .venv via
+  scripts\setup.ps1 - until then .retired\.venv is LOAD-BEARING and the
+  tombstones are not freeable.
+- RETIRED: F:\Projects\ICU-PresenceDetector -> .retired (primary, HEAD
+  detached at 4db2db947da74ec7b4dc921a42421708a9bfbb55 - the old master);
+  F:\Projects\panelboss-rescue -> .retired (record pruned, tombstone left on
+  disk - rename-not-delete). Branch rescue-restore-v2 deleted (was 1b4ea50).
+  The first 'rename-survival build GREEN' receipt of this wave was a stale
+  dist\ read as success - the msi+portable builds at 14:52/14:55 from the
+  clean tip are the true rename-survival proof, produced not asserted.
+- GATE: reviewer PASS-WITH-NOTES (4 NOTEs, 0 BLOCKs, foreign cloud seat).
+  Two prose NOTEs fixed pre-publish (honesty paragraph now names the one-time
+  model download; the ducking clause re-anchored to what the diff actually
+  changed). CTA latest-coupling accepted as precedent. CHANGELOG stops at
+  0.3.0 while claiming 0.4.0 in development - banked, needs a real 0.3.x
+  entry before the next ship.
