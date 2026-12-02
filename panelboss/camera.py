@@ -980,7 +980,11 @@ class AsyncOpener:
                     self._store(index, cam)
                     self.failed.discard(index)       # the eye lives again
                     was = self._fails.pop(index, None)
-                    recovered = was is not None and was[1] > 0.0
+                    recovered = (was is not None
+                                 and was[0] >= OPEN_BACKOFF_N)
+                    # (confess recovery only if the eye had ACTUALLY
+                    # entered backoff - never for a one-off/two-off death
+                    # that merely opened next try)
                 elif cam is None and mine:
                     self.failed.add(index)           # the open DIED at the
                     # factory: the next vote can tell a dead eye from an
@@ -992,7 +996,12 @@ class AsyncOpener:
                         win = min(OPEN_BACKOFF_FLOOR,
                                   OPEN_BACKOFF_BASE
                                   * (2 ** (rec[0] - OPEN_BACKOFF_N)))
-                        rec[1] = time.monotonic() + win
+                        # a death landing INSIDE a live window must never
+                        # SHORTEN it: a fresh 60 s overwrite 55 s into a
+                        # 60 s window would leave 65 s of quiet where the
+                        # doubling promised 120 (gate HIGH). max() keeps
+                        # the window monotone non-decreasing.
+                        rec[1] = max(rec[1], time.monotonic() + win)
                         if rec[0] == OPEN_BACKOFF_N:
                             enter = (rec[0], win)    # ONE line per entry
             if recovered:

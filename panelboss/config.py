@@ -2001,6 +2001,7 @@ def get_log_level(level=None):
     if handler is None:
         handler = RotatingFileHandler(os.path.join(LOG_DIR, "panelboss.log"),
                                       maxBytes=1_000_000, backupCount=7,
+                                      # 3->7 (Dec 2 census: ~1 MB/2.5 h camera-churn at INFO burned only ~2 boots of history; post-backoff the storm is DEBUG-level, this sizes the debug-on world)
                                       encoding="utf-8")
         root.addHandler(handler)
     levels = {"debug": logging.DEBUG, "info": logging.INFO,
