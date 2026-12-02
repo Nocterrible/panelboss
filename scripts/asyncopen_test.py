@@ -46,6 +46,12 @@ class Grab(logging.Handler):
 for _name in ("camera", "state"):
     logging.getLogger(_name).addHandler(Grab())
 
+# the open/publish pair moved INFO->DEBUG when the backoff brake landed
+# (the ~4k-lines-per-1MB-log storm); the working-device assertions below
+# still pin that pair, so the camera logger must let DEBUG through. Behavior
+# for a healthy device is unchanged - only the level moved.
+logging.getLogger("camera").setLevel(logging.DEBUG)
+
 
 def saw(sub):
     return any(sub in m for m in Grab.msgs)

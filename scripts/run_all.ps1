@@ -32,6 +32,11 @@ $suites = 'startup_test.py', 'hold_test.py', 'motion_test.py',
     'tweaks_test.py', 'config_writer_test.py', 'gaming_ui_test.py',
     'mode_edit_test.py', 'taskbar_test.py', 'profiles_ui_test.py',
     'asyncopen_test.py', 'blackvote_test.py', 'veil_test.py',
+    'camera_backoff_test.py',           # mission C.3: the failed-open
+                                        # brake - a dead index backs off
+                                        # exponentially instead of
+                                        # re-entering the native open
+                                        # every poll (the 1MB/2.5h storm)
     'camid_test.py', 'assign_test.py', 'camdiag_test.py',
     'descriptor_test.py', 'guard_test.py', 'config_norm_test.py',
     'virgin_boot_test.py', 'hdrwatch_test.py', 'hdrwake_test.py',
