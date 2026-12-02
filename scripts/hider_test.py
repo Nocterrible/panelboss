@@ -440,4 +440,59 @@ assert gaming_watch.covers(
     {"monitor": "", "rect": [0, 0, 3840, 2160]}, _mons) is False
 ok("gaming_watch.covers: a blanketing rect covers, a bar sliver does not")
 
+# 29 the wake guard's TRUE arm, pinned at the STRATUM seam (the revived
+# path was previously pinned only to False - a never-observed True). We
+# monkeypatch display.u32 itself: a foreground rect EXACTLY equal to the
+# virtual desktop -> True; a window 1 px short -> False. The metrics are
+# routed by the indices foreground_is_fullscreen actually reads
+# (76->x0, 77->y0, 78->w, 79->h). Restored in finally.
+import ctypes as _ct  # noqa: E402
+
+
+def _place(prect, x, y, w, h):
+    r = prect._obj                                # byref(rect)._obj
+    r.left, r.top, r.right, r.bottom = x, y, x + w, y + h
+    return 1
+
+
+_GSM = {76: 0, 77: 0, 78: 3840, 79: 2160}         # SM_X/Y/CX/CY, this desk
+_old = (display.u32.GetForegroundWindow, display.u32.GetWindowRect,
+        display.u32.GetSystemMetrics)
+try:
+    display.u32.GetForegroundWindow = lambda: 0x1234
+    display.u32.GetSystemMetrics = lambda idx: _GSM[idx]
+    display.u32.GetWindowRect = \
+        lambda hwnd, prect: _place(prect, 0, 0, 3840, 2160)
+    assert display.foreground_is_fullscreen() is True     # desktop-blanket
+    display.u32.GetWindowRect = \
+        lambda hwnd, prect: _place(prect, 0, 1, 3840, 2159)   # 1 px short
+    assert display.foreground_is_fullscreen() is False
+finally:
+    (display.u32.GetForegroundWindow, display.u32.GetWindowRect,
+     display.u32.GetSystemMetrics) = _old
+ok("wake guard TRUE arm: a desktop-blanketing rect is fullscreen, 1px short is not")
+
+# 30 the STRATUM seam, formalized (the lane's verifier ran this by hand):
+# _covered_bars() with wm.foreground / wm.monitors monkeypatched. A
+# MAXIMIZED window spans the width but not the taskbar -> NOT
+# fullscreen-class -> set(); a blanketing rect -> the monitor short.
+# This is the direct stratum pin of the structural class; gaming_watch's
+# own covers() suite owns the COVER_FUDGE arithmetic, not duplicated here.
+from panelboss import wm as _wm  # noqa: E402
+_mons = [{"short": "AOC2790", "x": 0, "y": 0, "w": 3840, "h": 2160}]
+_old_wm = (_wm.foreground, _wm.monitors)
+try:
+    _wm.monitors = lambda: _mons
+    _wm.foreground = lambda: {"monitor": "AOC2790",
+                              "rect": [0, 0, 3840, 2128]}   # maximized
+    assert hider._covered_bars() == set()
+    _wm.foreground = lambda: {"monitor": "AOC2790",
+                              "rect": [0, 0, 3840, 2160]}   # fullscreen
+    assert hider._covered_bars() == {"AOC2790"}
+    _wm.foreground = lambda: None                    # fail-open, no fg
+    assert hider._covered_bars() == set()
+finally:
+    _wm.foreground, _wm.monitors = _old_wm
+ok("cover eye stratum: maximized != fullscreen-class, blanket = cover")
+
 print("\nHIDER TESTS OK (%d)" % len(OK))

@@ -144,7 +144,16 @@ def _covered_bars():
     blanketed by a fullscreen-class foreground window (reuses
     gaming_watch.covers - the app's existing structural fullscreen
     classifier; identity by rect, never by title). Fail-open: an eye
-    hiccup answers empty set = no cover = strip holds position."""
+    hiccup answers empty set = no cover = strip holds position.
+
+    Fullscreen-class here means STRUCTURAL: the foreground rect
+    blankets the whole monitor (COVER_FUDGE), which is exactly the set
+    of windows that hide the taskbar; a MAXIMIZED window is not
+    fullscreen-class (it does not cover the bar). This is deliberately
+    NOT bound to [guards].fullscreen or fso_apps - those are the
+    power-broadcast guard's vocabulary (they gate SC_MONITORPOWER),
+    while the strip's cover duty is geometric: if the window hides the
+    bar, the strip must not wear it."""
     try:
         from . import wm, gaming_watch
         fg = wm.foreground()
