@@ -2000,7 +2000,7 @@ def get_log_level(level=None):
                      and h.baseFilename.endswith("panelboss.log")), None)
     if handler is None:
         handler = RotatingFileHandler(os.path.join(LOG_DIR, "panelboss.log"),
-                                      maxBytes=1_000_000, backupCount=3,
+                                      maxBytes=1_000_000, backupCount=7,
                                       encoding="utf-8")
         root.addHandler(handler)
     levels = {"debug": logging.DEBUG, "info": logging.INFO,
