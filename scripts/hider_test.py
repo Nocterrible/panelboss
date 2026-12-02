@@ -6,7 +6,7 @@ import logging
 import sys
 
 sys.path.insert(0, ".")
-from panelboss import config, hider  # noqa: E402
+from panelboss import config, display, hider  # noqa: E402
 from panelboss.hider import Strips  # noqa: E402
 
 OK = []
@@ -49,13 +49,27 @@ def cfg(on=True, hold=3, reveal="hovered", rows=None):
 
 class Desk:
     """One Strips with counting paint/unpaint and a hand-driven cursor,
-    caret and clock."""
+    caret, cover and clock."""
 
     def __init__(self, eye=bars(B1, B2), cursor=(100, 100), caret=False):
         self.painted, self.bared, self.now = [], [], 100.0
-        self.cursor, self.caret = cursor, caret
-        self.s = Strips(eye, self.paint, self.unpaint, self.cursor_,
-                        self.clock, lambda: self.caret)
+        self.cursor, self.caret, self.cover = cursor, caret, set()
+        self.eye = eye
+        self.s = Strips(self.eyes, self.paint, self.unpaint, self.cursor_,
+                        self.clock, lambda: self.caret,
+                        covered=lambda: self.cover)
+
+    def eyes(self):
+        return self.eye()
+
+    def swap_eye(self, eye):
+        self.eye = eye
+
+    def cover_with(self, shorts):
+        self.cover = set(shorts)
+
+    def uncover(self):
+        self.cover = set()
 
     def paint(self, short, rect):
         self.painted.append(short)
@@ -207,5 +221,223 @@ finally:
 assert hider.CONFLICT in ("Windows auto-hide is also on - this strip "
                           "may double-hide")
 ok("the double-hide confession says the one honest sentence")
+
+# -- the cover law: a fullscreen-class window over a bar's monitor
+#    withdraws that strip and re-shows it through the hover law's own
+#    out_since/hold clock (no new timer). The eye is injected, so this
+#    is the same code the state loop drives on the owner's desk.
+
+# 12 the cover eye's zero case: no game up, the strip wears every bar
+d = Desk()
+d.s.tick(cfg())
+assert d.painted == ["AOC2790", "IOC912B"] and d.bared == []
+ok("no cover: every armed bar keeps its strip")
+
+# 13 a fullscreen-class window over a bar's monitor withdraws that strip
+d = Desk()
+d.s.tick(cfg())                              # arm both
+d.painted.clear(), d.bared.clear()
+d.cover_with(["AOC2790"])
+d.s.tick(cfg())
+assert d.bared == ["AOC2790"]                # covered bar bared once
+assert d.painted == ["IOC912B"]              # the other merely refreshes
+ok("a covered bar withdraws; its sibling keeps its strip")
+
+# 14 the cover law keys by the bar's own monitor, not a fixed order
+d = Desk()
+d.s.tick(cfg())
+d.painted.clear(), d.bared.clear()
+d.cover_with(["IOC912B"])
+d.s.tick(cfg())
+assert d.bared == ["IOC912B"] and d.painted == ["AOC2790"]
+ok("cover is per-monitor: either bar can be the covered one")
+
+# 15 the game exits: the strip returns on the SAME out_since/hold clock
+d = Desk()
+d.s.tick(cfg())
+d.cover_with(["AOC2790"])
+d.s.tick(cfg())                              # withdrawn
+d.uncover()
+d.painted.clear(), d.bared.clear()
+d.to(2.0)
+d.s.tick(cfg())                              # out_since starts HERE
+assert "AOC2790" not in d.painted
+d.painted.clear()
+d.to(1.0)
+d.s.tick(cfg())                              # 1.0 < 3: not yet
+assert "AOC2790" not in d.painted
+d.painted.clear()
+d.to(2.0)
+d.s.tick(cfg())                              # 3.0 on the nose
+assert "AOC2790" in d.painted
+ok("cover cleared: the return rides the hover law's hold clock exactly")
+
+# 16 a game that STAYS up keeps the strip gone indefinitely: every
+# covered tick resets out_since=None, so the return clock never advances
+d = Desk()
+d.s.tick(cfg())
+d.cover_with(["AOC2790"])
+d.s.tick(cfg())
+d.painted.clear(), d.bared.clear()
+for _ in range(6):
+    d.to(5.0)                                # far past hold, every time
+    d.s.tick(cfg())
+    assert "AOC2790" not in d.painted        # never sneaks back
+assert d.bared == []                         # and never re-bares
+ok("a standing cover holds the strip gone forever - no clock creep")
+
+# 17 cover is its own withdraw trigger, OR'd into the hover branch:
+# a covered bar withdraws even with the cursor away and reveal 'hovered'
+d = Desk(cursor=(100, 100))                  # cursor nowhere near a bar
+d.s.tick(cfg())
+d.painted.clear(), d.bared.clear()
+d.cover_with(["AOC2790"])
+d.s.tick(cfg(reveal="hovered"))
+assert d.bared == ["AOC2790"]                # not a hover: a cover
+ok("cover withdraws with the cursor away and reveal 'hovered'")
+
+# 18 cover and reveal 'all' share the branch without double-baring
+d = Desk()
+d.s.tick(cfg())
+d.move((10, 2130))                           # hover AOC2790
+d.cover_with(["IOC912B"])                    # the other is covered
+d.painted.clear(), d.bared.clear()
+d.s.tick(cfg(reveal="all"))
+assert sorted(d.bared) == ["AOC2790", "IOC912B"]   # both bared
+assert d.bared.count("IOC912B") == 1               # exactly once each
+ok("reveal 'all' and a cover bare disjoint bars, each exactly once")
+
+# 19 the opt-in law outranks the cover: a covered row that opted out
+# is never painted in the first place, so there is nothing to bare
+d = Desk()
+d.s.tick(cfg(rows={"AOC2790": False, "IOC912B": True}))
+assert d.painted == ["IOC912B"]
+d.painted.clear(), d.bared.clear()
+d.cover_with(["AOC2790"])
+d.s.tick(cfg(rows={"AOC2790": False, "IOC912B": True}))
+assert d.bared == []                         # nothing owned, nothing bared
+ok("a cover on an opted-out row is a no-op (nothing was ever painted)")
+
+# 20 fail-open at the tick seam: the eye refused, so the strip holds
+# position (the tick guards the call itself, belt to _covered_bars' own)
+d = Desk()
+d.s.tick(cfg())
+d.painted.clear(), d.bared.clear()
+
+
+def _boom():
+    raise RuntimeError("cover eye hiccup")
+
+
+d.s._covered = _boom
+d.s.tick(cfg())
+assert d.bared == []                         # held, never stranded
+assert d.painted == ["AOC2790", "IOC912B"]   # idempotent repaint
+ok("a cover-eye hiccup never strands a strip withdrawn (fail-open)")
+
+# 21 two monitors covered at once: every covered strip withdraws together
+d = Desk()
+d.s.tick(cfg())
+d.painted.clear(), d.bared.clear()
+d.cover_with(["AOC2790", "IOC912B"])
+d.s.tick(cfg())
+assert sorted(d.bared) == ["AOC2790", "IOC912B"] and d.painted == []
+ok("a two-monitor cover withdraws both strips in one tick")
+
+# 22 a covered bar is bared exactly once; later ticks are idempotent
+d = Desk()
+d.s.tick(cfg())
+d.cover_with(["AOC2790"])
+d.s.tick(cfg())
+d.bared.clear()
+d.s.tick(cfg())
+d.s.tick(cfg())
+assert d.bared == []
+ok("a covered bar is bared once; repeat ticks never re-bare")
+
+# 23 monitor change while withdrawn stays consistent: a bar whose
+# monitor retracts simply stops being painted (the census no longer
+# names it), so no stale strip is left; the covered bar stays withdrawn
+# across the change; and when both the census and the cover clear,
+# every bar re-arms cleanly on the hover law's own clock.
+d = Desk()
+d.s.tick(cfg())
+d.cover_with(["AOC2790"])
+d.s.tick(cfg())                              # AOC2790 withdrawn
+d.painted.clear(), d.bared.clear()
+d.swap_eye(bars(B1))                         # B2's monitor retracted
+d.s.tick(cfg())
+assert d.painted == [] and d.bared == []     # no stale repaint
+assert d.s._st["AOC2790"]["withdrawn"] is True
+d.swap_eye(bars(B1, B2))                     # monitor back
+d.uncover()                                  # game gone
+d.to(2.0)
+d.s.tick(cfg())
+assert "AOC2790" not in d.painted and "IOC912B" in d.painted
+d.painted.clear()
+d.to(3.0)
+d.s.tick(cfg())                              # 3.0 on the nose
+assert "AOC2790" in d.painted                # clean re-arm, no new timer
+ok("monitor change while withdrawn: no stale strip, clean re-arm")
+
+# 24 cover clearing returns every covered bar on the shared hold clock
+d = Desk()
+d.s.tick(cfg())
+d.cover_with(["AOC2790", "IOC912B"])
+d.s.tick(cfg())
+d.painted.clear(), d.bared.clear()
+d.uncover()
+d.to(2.0)
+d.s.tick(cfg())
+assert d.painted == []                       # both clocks start here
+d.painted.clear()
+d.to(3.0)
+d.s.tick(cfg())
+assert sorted(d.painted) == ["AOC2790", "IOC912B"]   # both return together
+ok("cover cleared: every covered bar returns on the shared hold clock")
+
+# 25 the master switch still outranks the cover: an unarmed hider
+# never consults the eye and never touches a bar
+d = Desk()
+d.cover_with(["AOC2790"])
+d.s.tick(cfg(on=False))
+assert d.painted == [] and d.bared == []
+ok("master-off with a cover present still paints nothing")
+
+# 26 DELTA-4 positive control (the wave's measurement law): the four
+# virtual-screen SM_* constants must be four DISTINCT values. Before
+# the fix SM_CYVIRTUALSCREEN was declared 77 then re-defined 79 (line
+# 214 dead) and SM_YVIRTUALSCREEN did not exist - so the wake guard's
+# y-read pointed at the desktop HEIGHT (79 index taken as y-origin).
+assert display.SM_XVIRTUALSCREEN == 76
+assert display.SM_YVIRTUALSCREEN == 77
+assert display.SM_CXVIRTUALSCREEN == 78
+assert display.SM_CYVIRTUALSCREEN == 79
+assert len({display.SM_XVIRTUALSCREEN, display.SM_YVIRTUALSCREEN,
+            display.SM_CXVIRTUALSCREEN, display.SM_CYVIRTUALSCREEN}) == 4
+ok("display SM_* constants are four distinct values {76,77,78,79}")
+
+# 27 the wake guard's classifier reads the y-origin by the corrected
+# NAME (invocation, not mere presence): the code object's globals carry
+# SM_YVIRTUALSCREEN, and a live call returns a clean bool (nothing is
+# fullscreen on this box, so False is the honest read, not a pass by
+# silence - test 28 is the real positive control).
+names = display.foreground_is_fullscreen.__code__.co_names
+assert "SM_YVIRTUALSCREEN" in names
+assert display.foreground_is_fullscreen() in (True, False)
+ok("the wake guard reads the y-origin by its corrected name")
+
+# 28 the cover eye's classifier, driven by a synthetic fullscreen rect
+# (the positive control the cover path actually fires): a rect that
+# blankets a monitor "covers" it; a taskbar-height sliver does not.
+import panelboss.gaming_watch as gaming_watch  # noqa: E402
+_mons = [{"short": "AOC2790", "x": 0, "y": 0, "w": 3840, "h": 2160}]
+assert gaming_watch.covers(
+    {"monitor": "AOC2790", "rect": [0, 0, 3840, 2160]}, _mons) is True
+assert gaming_watch.covers(
+    {"monitor": "AOC2790", "rect": [0, 2128, 3840, 32]}, _mons) is False
+assert gaming_watch.covers(
+    {"monitor": "", "rect": [0, 0, 3840, 2160]}, _mons) is False
+ok("gaming_watch.covers: a blanketing rect covers, a bar sliver does not")
 
 print("\nHIDER TESTS OK (%d)" % len(OK))
