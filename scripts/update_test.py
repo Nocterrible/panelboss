@@ -399,6 +399,11 @@ try:
         "DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP: the bat outlives " \
         "the app it taskkills (Oct 26 live-incident fix)"
     assert kwargs.get("cwd") == os.path.dirname(bat_path)
+    assert kwargs.get("stdin") == G.subprocess.DEVNULL \
+        and kwargs.get("stdout") == G.subprocess.DEVNULL \
+        and kwargs.get("stderr") == G.subprocess.DEVNULL, \
+        "the child's std handles are pinned to NUL so cmd never " \
+        "inherits the windowed parent's NULL handles (Dec 2 live)"
     assert w.saved == 1, "the debounced save keeps its promise first"
     assert ("quit", True) in w.events, "then the quit event, source-style"
     msi = os.path.join(os.environ["LOCALAPPDATA"], "PanelBoss",
