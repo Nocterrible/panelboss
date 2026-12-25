@@ -302,6 +302,64 @@ try:
     print("verdict confession OK (the frame line speaks at INFO, both "
           "tiers of truth, one per open)")
 
+    # ---- LAW 2b (Dec 24 log-spam fix): the per-poll frame line is
+    # DEDUPED - a transition speaks at INFO (exact law-2 format), an
+    # unchanged repeat is DEBUG, a 60 s heartbeat keeps liveness. The
+    # census: 11,886 of 12,481 lines in one 5 h panelboss.log.1 were
+    # this line. Driven through the real _poll seam: boot_per_poll
+    # opens async, so every other poll is an abstain and every other
+    # a real verdict (20 polls -> 10 absent verdicts).
+    _m3 = fresh_monitor(scratch_cfg('index = 7\n'
+                                    'mode_on = "boot_per_poll"\n'))
+    _m3.state = "counting"
+    _st_log = logging.getLogger("state")
+    _saved_level = _st_log.level
+    _dbg, _inf = [], []
+
+    class _LevelGrab(logging.Handler):
+        def emit(self, record):
+            msg = record.getMessage()
+            if msg.startswith("frame:"):
+                if record.levelno == logging.INFO:
+                    _inf.append(msg)
+                elif record.levelno == logging.DEBUG:
+                    _dbg.append(msg)
+
+    _dt = _LevelGrab()
+    _st_log.setLevel(logging.DEBUG)          # see the demoted lines too
+    _st_log.addHandler(_dt)
+    try:
+        for _ in range(20):
+            _m3._poll()
+            drain_vote(_m3)
+        assert _inf == ["frame: present=False score=0.00"], \
+            ("20 identical polls must confess ONCE at INFO", _inf)
+        assert _dbg == ["frame: present=False score=0.00 (unchanged)"] * 9, \
+            ("the 9 repeats were not demoted to DEBUG", _dbg)
+        # a CHANGED verdict speaks at INFO again (the present path)
+        PRESENCE[7] = True
+        _m3._poll()
+        drain_vote(_m3)
+        _m3._poll()
+        assert _inf == ["frame: present=False score=0.00",
+                        "frame: present=True score=0.90"], \
+            ("a changed verdict must speak at INFO again", _inf)
+        # heartbeat positive control: unchanged verdict, clock 61 s on
+        _m3._frame_log_at -= 61.0
+        _m3._poll()
+        drain_vote(_m3)
+        _m3._poll()
+        assert _inf == ["frame: present=False score=0.00",
+                        "frame: present=True score=0.90",
+                        "frame: present=True score=0.90"], \
+            ("the 60 s heartbeat did not fire an INFO line", _inf)
+        PRESENCE[7] = False
+    finally:
+        _st_log.removeHandler(_dt)
+        _st_log.setLevel(_saved_level)
+    print("frame-log OK (transitions at INFO, unchanged at DEBUG, "
+          "heartbeat pinned): 20 polls -> 1 INFO")
+
     # ---- C) an all-blind desk CONFIRMS NOTHING: several counting
     # turns, and the absence clock never starts (the off-timer feed is
     # the False vote; a blind eye never casts one)
