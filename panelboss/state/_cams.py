@@ -49,6 +49,15 @@ DEAF_MIN_ROUNDS = 2      # law 4 (the ghost-law dispatch, Oct 22): an
                          # 00:47 autopsy's class: "enrolled but deaf"
                          # must never render as invisibility.
 
+FRAME_LOG_HEARTBEAT_SEC = 60.0   # the frame-line dedupe (Dec 24 census:
+                                 # 11,886 of 12,481 lines / 5 h in the
+                                 # 1 MB panelboss.log.1 were the per-poll
+                                 # "frame:" INFO line, rotating the log
+                                 # every ~2-3 h). Law: a TRANSITION speaks
+                                 # at INFO, an unchanged repeat is DEBUG,
+                                 # and one heartbeat per this many seconds
+                                 # keeps liveness in the log.
+
 
 class _CamsMixin:
 
@@ -274,8 +283,28 @@ class _CamsMixin:
             # fire from off, so encoding while the desk is LIT buys
             # a JPEG that every next falsy wake will drop anyway.
             wakesnap.remember(frame, score, self._wake_cam_label())
-        log.info("frame: present=%s score=%.2f", present, score)
+        self._log_frame(present, score)
         return present, score
+
+    def _log_frame(self, present, score):
+        """The frame line, deduped (Dec 24 log-spam fix): a changed
+        verdict (eye, presence, rounded score) confesses at INFO with
+        the EXACT law-2 format (no suffix - blackvote_test pins it),
+        an unchanged repeat is DEBUG, and FRAME_LOG_HEARTBEAT_SEC of
+        silence still buys one INFO line so the log shows liveness."""
+        key = (getattr(self, "_vote_index", None), bool(present),
+               round(float(score), 2))
+        now = time.monotonic()
+        changed = key != getattr(self, "_frame_log_last", None)
+        due = (now - getattr(self, "_frame_log_at", 0.0)) \
+            >= FRAME_LOG_HEARTBEAT_SEC
+        if changed or due:
+            log.info("frame: present=%s score=%.2f", present, score)
+            self._frame_log_last = key
+            self._frame_log_at = now
+        else:
+            log.debug("frame: present=%s score=%.2f (unchanged)",
+                      present, score)
 
     def _wake_cam_label(self):
         """The caption the wake log wears for the eye that just voted:

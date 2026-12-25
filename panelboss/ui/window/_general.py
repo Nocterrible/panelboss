@@ -580,8 +580,11 @@ class _GeneralMixin:
         outlives the app's own funeral (it is the one that kills it,
         deterministically, since the Oct 26 live incident), and with
         no console it speaks only into the update.log receipt. The
-        SOURCE path's zero-flag spawn stays the ledger's one console
-        window; startup_test counts both shapes."""
+        child's stdin/stdout/stderr are pinned to NUL (DEVNULL) so cmd
+        never inherits the windowed parent's NULL handles (a bare echo
+        there killed the bat mid-script, Dec 2 live). The SOURCE path's
+        zero-flag spawn stays the ledger's one console window;
+        startup_test counts both shapes."""
         self._update_flight = False
         if msi is None:
             if status == "digest":            # the bytes refused the
@@ -606,6 +609,8 @@ class _GeneralMixin:
         try:
             subprocess.Popen(["cmd.exe", "/c", bat],
                              cwd=os.path.dirname(bat),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
                              creationflags=0x208)  # DETACHED|NEW_GROUP
         except Exception:
             log.exception("the msi handoff refused to start; the "

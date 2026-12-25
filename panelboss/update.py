@@ -233,8 +233,15 @@ rem tray-less - the old files survived their own rollback), receipt,
 rem self-delete. It rides DETACHED (0x208): there is no console here,
 rem so no blocking prompt anywhere - the words land in the update.log
 rem receipt, and the failure branch that once waited for a keystroke
-rem now relaunches like everything else.
+rem now relaunches like everything else. NO BARE STDOUT WRITES - under
+rem DETACHED the app's std handles are NULL; a bare echo aborts the
+rem batch at that line (Dec 2 live, measured: 'The process tried to
+rem write to a nonexistent pipe.'). Every write after line 1 is a >>
+rem receipt or >nul.
 setlocal
+set "rlog={rclog}"
+if not exist "{rclogdir}" mkdir "{rclogdir}" >nul 2>nul
+>>"%rlog%" echo [%date% %time%] handoff started pid={pid}
 set tries=0
 set "probe=%TEMP%\panelboss-upwait.tmp"
 taskkill /F /PID {pid} >nul 2>nul
@@ -256,7 +263,7 @@ if errorlevel 1 goto install
 set /a tries+=1
 if %tries% geq 30 (
     >>"{rclog}" echo [%date% %time%] waited 30 laps, the pid is
-    echo   still listed - installing anyway (rc will tell)
+    >>"{rclog}" echo   still listed - installing anyway, rc will tell
     goto install
 )
 rem ~1 s per lap (the bat's own ping idiom: timeout's stdin
@@ -273,8 +280,7 @@ set "bkdir=%LOCALAPPDATA%\\PanelBoss\\update"
 if not exist "%bkdir%" mkdir "%bkdir%"
 copy /y "%APPDATA%\\PanelBoss\\profiles.json" "%bkdir%\\profiles.json.bak" >nul 2>nul
 copy /y "%APPDATA%\\PanelBoss\\config.toml" "%bkdir%\\config.toml.bak" >nul 2>nul
-echo store backed up to %bkdir% (profiles.json.bak, config.toml.bak)
-if not exist "%APPDATA%\\PanelBoss\\logs" mkdir "%APPDATA%\\PanelBoss\\logs"
+>>"%rlog%" echo store backed up to %bkdir% (profiles.json.bak, config.toml.bak)
 rem SYNCHRONOUS install: called directly (not via start) msiexec /qn
 rem blocks until the package is placed; /norestart - the updater may
 rem never commandeer the owner's reboot policy.
@@ -297,11 +303,11 @@ def apply_text(msi, exe, pid, log_path, digest="unverified",
     the UNCONDITIONAL relaunch (both rc paths), the receipt with the
     verified digest, the self-delete - without touching disk or
     running cmd)."""
+    rclog = rclog or os.path.join(
+        os.environ.get("APPDATA") or "", "PanelBoss", "logs", "update.log")
     return APPLY.format(pid=pid, msi=msi, exe=exe, log=log_path,
-                        digest=digest,
-                        rclog=rclog or os.path.join(
-                            os.environ.get("APPDATA") or "",
-                            "PanelBoss", "logs", "update.log"))
+                        digest=digest, rclog=rclog,
+                        rclogdir=os.path.dirname(rclog))
 
 
 def write_apply(msi, exe, pid, dest_dir, digest="unverified"):

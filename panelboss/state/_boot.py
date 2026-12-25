@@ -89,6 +89,11 @@ class _BootMixin:
         #                                   'present' state reads; _cams
         #                                   records it at the poll's one
         #                                   gate (no second camera here)
+        self._frame_log_last = None           # (eye_index, present,
+        #                                   rounded score) of the last
+        #                                   INFO frame line (log dedupe)
+        self._frame_log_at = 0.0              # time.monotonic() of that
+        #                                   last INFO frame line
         self._hold_bits = None                # diff-guard for the hold
         #                                   transition's log line
         self.preview_until = 0.0              # debug window lease
