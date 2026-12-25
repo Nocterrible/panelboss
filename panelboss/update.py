@@ -277,7 +277,7 @@ rem THE STORE FIRST (owner law, Oct-24 launch night): both handoff
 rem paths back the store up before anything installs - label-first
 rem placement, BEFORE msiexec, every goto route passes the copies.
 set "bkdir=%LOCALAPPDATA%\\PanelBoss\\update"
-if not exist "%bkdir%" mkdir "%bkdir%"
+if not exist "%bkdir%" mkdir "%bkdir%" >nul 2>nul
 copy /y "%APPDATA%\\PanelBoss\\profiles.json" "%bkdir%\\profiles.json.bak" >nul 2>nul
 copy /y "%APPDATA%\\PanelBoss\\config.toml" "%bkdir%\\config.toml.bak" >nul 2>nul
 >>"%rlog%" echo store backed up to %bkdir% (profiles.json.bak, config.toml.bak)

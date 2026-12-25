@@ -273,9 +273,14 @@ assert 'echo store backed up to %bkdir%' in text, \
 lines = text.splitlines()
 for _i, _ln in enumerate(lines[1:], start=2):
     _s = _ln.strip().lstrip("@").strip()
-    if _s.lower().startswith("echo") and (_s.lower() == "echo" or _s[4:5] in " \t"):
+    _low = _s.lower()
+    if _low.startswith("echo") and (len(_s) == 4
+                                    or _s[4] in " \t.:(,/;+=["):
         assert ">" in _s, \
             "bare stdout write at apply.bat line %d: %r" % (_i, _ln)
+assert 'if not exist "%bkdir%" mkdir "%bkdir%" >nul 2>nul' in text, \
+    "the store-backup mkdir must carry >nul 2>nul (the last bare-stdout " \
+    "line in the handoff bat, reviewer NOTE 8)"
 assert '>>"%rlog%" echo [%date% %time%] handoff started pid=1234' in text, \
     "the first receipt must name the handoff start"
 assert 0 < text.find("handoff started pid=1234") < text.find("taskkill /F /PID 1234"), \

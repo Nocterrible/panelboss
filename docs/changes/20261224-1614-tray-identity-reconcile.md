@@ -13,17 +13,23 @@ Doc: KNOWN-BUGS / tray duplicate icons
 ## What changed
 - At most ONE Shell tray identity is live per process at any time. The
   Shell itself is the oracle: `Shell_NotifyIconGetRect` (`_slot_live`)
-  answers whether the GUID slot or the `(hWnd, uID=1)` slot is live; the
-  oracle fails open (one WARNING, no verify loops) on elder Shells.
-- `_clear_slot` deletes then RE-QUERIES until the Shell says the slot is
-  gone - the blind `time.sleep(0.05)` twin-kill is gone; a late async
-  commit (windows-rs #5284) is caught by query.
+  answers whether the GUID slot or the `(hWnd, uID=1)` slot is live:
+  `S_OK` and `S_FALSE` (icon exists, rect unavailable) count LIVE,
+  `E_FAIL` is not found, any other HRESULT is unknown - an unknown probe
+  leaves the Shell identities untouched (no ADD, no DELETE, one once INFO
+  line); `_clear_slot` skips the verify loop only on unknown/unverifiable
+  shells (one legacy fail-open DELETE).
+- `_clear_slot` probes first (not-live slot: no NIM_DELETE), then deletes
+  and RE-QUERIES until the Shell says the slot is gone - the blind
+  `time.sleep(0.05)` twin-kill is gone; a late async commit (windows-rs
+  #5284) is caught by query.
 - A refused GUID `NIM_ADD`: the 2-retry ladder queries before/after each
   retry; if the slot is live the tray ADOPTS it (latch stays up, zero
-  uID adds). Only if still refused and not live does it drop the latch
-  to `uID=1`, clear the GUID slot before and after the uID-only ADD, and
-  log a WARNING if the postcondition (`no GUID live AND uID=1 live`) is
-  violated.
+  uID adds). A refused-and-not-live add is settle-probed (2 x 0.05 s,
+  shared helper with `_reconcile`) before the latch drops: if the slot
+  turns live it is adopted, else the latch drops to `uID=1`, the GUID
+  slot is cleared before and after the uID-only ADD, and a WARNING fires
+  if the postcondition (`no GUID live AND uID=1 live`) is violated.
 - `_stamp_identity` is authoritative both ways: `uID=1` always, NIF_GUID
   stamped while the latch is up and explicitly stripped while it is down.
 - `_reconcile(icon)` replaces the latch-gated `_reclaim_guid`: an
