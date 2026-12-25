@@ -11,7 +11,7 @@ files:
 Doc: OPERATIONS / update handoff
 ## What changed
 - The detached update handoff bat (`update.APPLY`) now writes receipts only: the first write after line 1 is `handoff started`, every other write is a `>>` receipt into the app's `update.log` or `>nul 2>nul`; every bare stdout echo is gone and the store-backup `mkdir` line carries `>nul 2>nul`.
-- The frozen-branch handoff spawn (`_msi_handoff`) pins the child's `stdin`/`stdout`/`stderr` to `subprocess.DEVNULL`, so cmd never inherits the windowed parent's NULL handles (the Dec 2 "nonexistent pipe" abort class).
+- The frozen-branch handoff spawn (`_msi_done`, `panelboss/ui/window/_general.py:609-614`) pins the child's `stdin`/`stdout`/`stderr` to `subprocess.DEVNULL`, so cmd never inherits the windowed parent's NULL handles (the Dec 2 "nonexistent pipe" abort class).
 - `scripts/update_test.py` pins the receipt ordering (`handoff started` before the killer), the bare-stdout scan, the `mkdir` redirect and the DEVNULL spawn.
 ## Doc impact
 OPERATIONS readers should note that the update handoff bat is receipt-only and its spawned cmd has NUL std handles.

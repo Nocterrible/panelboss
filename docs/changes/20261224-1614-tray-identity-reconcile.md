@@ -7,12 +7,14 @@ base_sha: 7c5f94f10ae263c25f99e0a42676b221bbca9f72
 ledger: none
 files:
   - panelboss/tray.py
+  - panelboss/tray_identity.py
   - scripts/visible_test.py
 Doc: KNOWN-BUGS / tray duplicate icons
 
 ## What changed
 - At most ONE Shell tray identity is live per process at any time. The
-  Shell itself is the oracle: `Shell_NotifyIconGetRect` (`_slot_live`)
+  identity layer lives in `panelboss/tray_identity.py` (split out of
+  `tray.py` at the gate). The Shell itself is the oracle: `Shell_NotifyIconGetRect` (`_slot_live`)
   answers whether the GUID slot or the `(hWnd, uID=1)` slot is live:
   `S_OK` and `S_FALSE` (icon exists, rect unavailable) count LIVE,
   `E_FAIL` is not found, any other HRESULT is unknown - an unknown probe

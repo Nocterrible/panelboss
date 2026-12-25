@@ -211,8 +211,9 @@ def _clear_slot(hwnd, uid, guid_item_or_None, tries=10, beat=0.05):
     QUERY). First probe False -> nothing to delete: return True with NO
     NIM_DELETE. First probe None -> legacy fail-open: ONE best-effort
     delete, no verify loop (the Shell cannot say), return True. First
-    probe True -> delete + re-query loop; True verified absent, False
-    still live after `tries` beats (WARNING)."""
+    probe True -> delete + re-query loop; True = absent by query, or
+    unverifiable/unknown after the delete attempt; False = still live
+    after `tries` beats (WARNING)."""
     data = _slot_data(hwnd, uid, guid_item_or_None)
     try:
         live = _slot_live(hwnd, uid, guid_item_or_None)
