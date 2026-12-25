@@ -11,7 +11,7 @@ never be deleted by this test's NIM_DELETE).
 The spy scenario (Nov 21 twin-icon incident; Mission D rebuild): after
 the live run, a STATEFUL test double stands in for the innermost
 Shell_NotifyIcon AND for the Shell_NotifyIconGetRect oracle
-(tray._GET_RECT): a live set keyed by identity - ("guid", 16 bytes) /
+(tray_identity._GET_RECT): a live set keyed by identity - ("guid", 16 bytes) /
 ("uid", hwnd, uid) - answers S_OK/E_FAIL, plus a late_commit(k) mode
 where a refused GUID ADD marks a pending async commit that becomes
 live after k further Shell calls (windows-rs #5284). The double is
@@ -30,16 +30,18 @@ import os
 import sys
 import threading
 import time
+import types
 import uuid
 
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from panelboss import tray          # noqa: E402  the patch wraps the
-                                     # Shell_NotifyIcon it finds at
+from panelboss import tray, tray_identity  # noqa: E402 the patch wraps
+                                     # the Shell_NotifyIcon it finds at
                                      # import time; this spy wraps it
-                                     # again, one layer out
+                                     # again, one layer out (the identity
+                                     # layer lives in tray_identity.py)
 from pystray._util import win32     # noqa: E402
 import pystray                      # noqa: E402
 
@@ -53,7 +55,7 @@ expected_guid = uuid.uuid5(uuid.NAMESPACE_DNS, "panelboss.tray")
 # app uses and NIM_DELETE under it remove the FIRST icon registered
 # there - a live app's icon, not the test's - and a duplicate-GUID ADD
 # can trip the fallback latch and mis-assert the whole run. Swapping
-# tray._GUID_ITEM keeps the stamping machinery under test; only the
+# tray_identity._GUID_ITEM keeps the stamping machinery under test; only the
 # bytes differ, and the production bytes are asserted below as data.
 test_guid = uuid.uuid5(uuid.NAMESPACE_DNS, "panelboss.tray.test")
 
@@ -85,7 +87,7 @@ def spy(code, data):
     # values whenever it sits outside the patch)
     nim_calls.append((code, data.uID, data.uFlags,
                       _guid_bytes(data.guidItem), bool(result), err,
-                      tray._guid_live))   # the latch state THIS call
+                      tray_identity._guid_live))   # the latch state THIS call
                                           # was stamped under, not the
                                           # end-of-run state
     print("Shell_NotifyIcon code=%s uID=%s flags=0x%x -> %s (err %s)"
@@ -95,7 +97,7 @@ def spy(code, data):
 
 win32.Shell_NotifyIcon = spy   # _win32 looks the name up at call time
 
-tray._GUID_ITEM = tray._guid_item(test_guid)   # see test_guid above;
+tray_identity._GUID_ITEM = tray_identity._guid_item(test_guid)   # see test_guid above;
 # _stamp_identity reads the module global at every call, so every stamp
 # from here on carries the test bytes
 
@@ -124,11 +126,11 @@ icon.stop()
 t.join(3)
 
 ok = True
-if tray._GUID != expected_guid:
-    print("identity FAIL: tray._GUID is %s, want the app uuid5"
-          % tray._GUID)
+if tray_identity._GUID != expected_guid:
+    print("identity FAIL: tray_identity._GUID is %s, want the app uuid5"
+          % tray_identity._GUID)
     ok = False
-if _guid_bytes(tray._guid_item(expected_guid)) != expected_guid.bytes:
+if _guid_bytes(tray_identity._guid_item(expected_guid)) != expected_guid.bytes:
     print("identity FAIL: _guid_item() mis-fills the struct")
     ok = False
 # the loop below is vacuous on an EMPTY call log: an icon the Shell
@@ -191,7 +193,7 @@ class spy_icon:
 
 class _shell_double:
     """Stateful stand-in for the innermost Shell_NotifyIcon AND the
-    Shell_NotifyIconGetRect oracle (installed as tray._GET_RECT).
+    Shell_NotifyIconGetRect oracle (installed as tray_identity._GET_RECT).
     live = set of ("guid", 16 bytes) / ("uid", hwnd, uid). refuse_guid:
     GUID-blind Shell (every GUID-stamped NIM_ADD refused). late_commit=k:
     a refused GUID ADD arms a pending async commit that lands after k
@@ -250,12 +252,12 @@ class _shell_double:
             result = 1 if key in self.live else 0
         self.calls.append((code, data.uID, data.uFlags,
                            _guid_bytes(data.guidItem), bool(result), err,
-                           str(data.szTip), data.hIcon, tray._guid_live))
+                           str(data.szTip), data.hIcon, tray_identity._guid_live))
         if tick:
             self.pending -= 1
             if self.pending <= 0:
                 self.pending = None
-                self.live.add(("guid", _guid_bytes(tray._GUID_ITEM)))
+                self.live.add(("guid", _guid_bytes(tray_identity._GUID_ITEM)))
                 self.commits.append(len(self.calls) - 1)
         return result
 
@@ -270,9 +272,9 @@ def _install_double(**kwargs):
     double = _shell_double(**kwargs)
     ALL_DOUBLES.append(double)
     win32.Shell_NotifyIcon = double
-    tray._wrap_shell_notify()               # rebinds _RAW_NOTIFY + stamped
-    tray._GET_RECT = double.get_rect
-    tray._guid_live = True
+    tray_identity._wrap_shell_notify()               # rebinds _RAW_NOTIFY + stamped
+    tray_identity._GET_RECT = double.get_rect
+    tray_identity._guid_live = True
     return double
 
 
@@ -286,19 +288,19 @@ def make_failed_first_add_spies():
     outer = win32.Shell_NotifyIcon          # the live spy (wraps the
                                             # wrapped inner it caught)
     win32.Shell_NotifyIcon = double
-    tray._wrap_shell_notify()               # the wrap rebinds its
+    tray_identity._wrap_shell_notify()               # the wrap rebinds its
                                             # closure to the double: the
                                             # scene then runs tray's REAL
                                             # stamped code (ghost sweep,
                                             # ladder, fallback) end to
                                             # end, with the shell replaced
-    tray._GET_RECT = double.get_rect        # the query oracle too
+    tray_identity._GET_RECT = double.get_rect        # the query oracle too
 
     handlers = dict(spy_icon._message_handlers)
     for code in (win32.WM_TASKBARCREATED, win32.WM_DISPLAYCHANGE):
         handlers[code] = (code, spy_icon())
 
-    tray._RECLAIM_HOOKED = True             # _ready's one-shot wrap
+    tray_identity._RECLAIM_HOOKED = True             # _ready's one-shot wrap
                                             # must not replace the pins
     return double, outer, handlers
 
@@ -354,7 +356,7 @@ for code, uid, flags, gbytes, result, err, live_at_call in nim_calls:
     has_guid = bool(flags & win32.NIF_GUID)
     if has_guid != live_at_call and gbytes == test_guid.bytes:
         if not (code == win32.NIM_DELETE
-                and gbytes == _guid_bytes(tray._guid_item(test_guid))):
+                and gbytes == _guid_bytes(tray_identity._guid_item(test_guid))):
             print("identity FAIL: %s NIF_GUID=%s but the latch said %s "
                   "at that call" % (hex(code), has_guid, live_at_call))
             ok = False
@@ -443,8 +445,11 @@ else:                                          # triggers is the same
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         os.pardir, "panelboss", "tray.py"),
            encoding="utf-8").read()
+src_idn = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            os.pardir, "panelboss", "tray_identity.py"),
+               encoding="utf-8").read()
 if ("_message_handlers[_msg] = " not in src
-        or "_reclaim_chained" not in src):
+        or "_reclaim_chained" not in src_idn):
     ok = False
     print("spy FAIL: the re-claim hook is not pinned in the "
           "message-handler registration")
@@ -476,7 +481,11 @@ def _first_add_call(d):
 p1 = True
 capture.lines[:] = []
 capture.infos[:] = []
-d1 = _install_double(refuse_guid=True, late_commit=7)
+# late_commit=5: the five further Shell calls after the first refused
+# GUID ADD are the retry ladder's two DEL/ADD pairs plus the uID
+# fallback ADD (the new _clear_slot skips the pointless deletes, so the
+# commit lands right after the fallback ADD - later than the old window)
+d1 = _install_double(refuse_guid=True, late_commit=5)
 _first_add_call(d1)
 if not d1.commits:
     p1 = False
@@ -496,10 +505,10 @@ else:
         p1 = False
         print("spy FAIL: late-commit twin: final live set %s, want only "
               "uID:1 %s" % (sorted(map(str, d1.live)), UID_KEY))
-    if tray._guid_live is not False:
+    if tray_identity._guid_live is not False:
         p1 = False
         print("spy FAIL: late-commit twin: latch %s, want False"
-              % tray._guid_live)
+              % tray_identity._guid_live)
 if p1:
     print("spy PASS: late-commit twin: final live set is the single "
           "uID:1 identity, post-commit DELETE(GUID) issued by query, "
@@ -517,10 +526,10 @@ d2 = _install_double(refuse_guid=True, late_commit=2)
 _first_add_call(d2)
 uid_adds2 = [e for e in d2.calls
              if e[0] == win32.NIM_ADD and not (e[2] & win32.NIF_GUID)]
-if tray._guid_live is not True:
+if tray_identity._guid_live is not True:
     p2 = False
     print("spy FAIL: adopted commit: latch %s, want True (the refused "
-          "GUID add is live - adopted)" % tray._guid_live)
+          "GUID add is live - adopted)" % tray_identity._guid_live)
 if uid_adds2:
     p2 = False
     print("spy FAIL: adopted commit: %d uID-only ADD(s) issued after "
@@ -544,15 +553,15 @@ else:
 # state function (not latch-gated, no message needed) and ends with
 # exactly ONE live identity, the slot repainted with the current image.
 p3 = True
-reconcile3 = getattr(tray, "_reconcile", None)
+reconcile3 = getattr(tray_identity, "_reconcile", None)
 if reconcile3 is None:
     p3 = False
-    print("spy FAIL: no-WM reconcile: tray._reconcile is missing")
+    print("spy FAIL: no-WM reconcile: tray_identity._reconcile is missing")
 else:
     capture.lines[:] = []
     capture.infos[:] = []
     d3 = _install_double(refuse_guid=True, live={GUID_KEY})
-    tray._guid_live = False
+    tray_identity._guid_live = False
     fake3 = spy_icon()
     reconcile3(fake3)
     if len(d3.live) != 1 or d3.live != {UID_KEY}:
@@ -574,8 +583,8 @@ else:
 # _show's struct (NIF_MESSAGE|NIF_ICON|NIF_TIP|NIF_GUID with callback,
 # live hIcon and title) - the old re-claim struct was flags 0x20 only.
 p4 = True
-reconcile4 = getattr(tray, "_reconcile", None) \
-    or getattr(tray, "_reclaim_guid", None)
+reconcile4 = getattr(tray_identity, "_reconcile", None) \
+    or getattr(tray_identity, "_reclaim_guid", None)
 if reconcile4 is None:
     p4 = False
     print("spy FAIL: re-claim ADD shape: no reconcile/re-claim function")
@@ -583,7 +592,7 @@ else:
     capture.lines[:] = []
     capture.infos[:] = []
     d4 = _install_double(refuse_guid=False, live={UID_KEY})
-    tray._guid_live = True
+    tray_identity._guid_live = True
     fake4 = spy_icon()
     reconcile4(fake4)
     gadds4 = [e for e in d4.calls
@@ -620,12 +629,12 @@ else:
 # when the recorded latch was False.
 p5 = True
 d5 = _install_double(refuse_guid=True, live={UID_KEY})
-tray._guid_live = False
+tray_identity._guid_live = False
 probe5 = win32.NOTIFYICONDATAW()
 probe5.cbSize = ctypes.sizeof(win32.NOTIFYICONDATAW)
 probe5.hWnd = 12345
 probe5.uFlags = win32.NIF_ICON | win32.NIF_GUID    # caller-leaked stamp
-probe5.guidItem = tray._GUID_ITEM
+probe5.guidItem = tray_identity._GUID_ITEM
 win32.Shell_NotifyIcon(win32.NIM_MODIFY, probe5)   # through stamped
 leaks = [e for e in d5.calls if (e[2] & win32.NIF_GUID)]
 if leaks:
@@ -650,8 +659,8 @@ else:
 # down, icon never dies), the slot is repainted and the landing warning
 # fires.
 p6 = True
-reconcile6 = getattr(tray, "_reconcile", None) \
-    or getattr(tray, "_reclaim_guid", None)
+reconcile6 = getattr(tray_identity, "_reconcile", None) \
+    or getattr(tray_identity, "_reclaim_guid", None)
 if reconcile6 is None:
     p6 = False
     print("spy FAIL: reconcile failure path: no reconcile/re-claim "
@@ -660,7 +669,7 @@ else:
     capture.lines[:] = []
     capture.infos[:] = []
     d6 = _install_double(refuse_guid=True, live=set())
-    tray._guid_live = False
+    tray_identity._guid_live = False
     pinfake = spy_icon()
     reconcile6(pinfake)
     fadds6 = [e for e in d6.calls
@@ -680,10 +689,10 @@ else:
             p6 = False
             print("spy FAIL: reconcile failure path: final live set %s, "
                   "want only uID:1" % sorted(map(str, d6.live)))
-        if tray._guid_live is not False:
+        if tray_identity._guid_live is not False:
             p6 = False
             print("spy FAIL: reconcile failure path: latch %s, want "
-                  "False (GUID-blind double)" % tray._guid_live)
+                  "False (GUID-blind double)" % tray_identity._guid_live)
         if pinfake.updated < 1:
             p6 = False
             print("spy FAIL: reconcile failure path: the re-landed slot "
@@ -705,7 +714,7 @@ p7 = True
 capture.lines[:] = []
 capture.infos[:] = []
 d7 = _install_double(refuse_guid=True, live={UID_KEY})
-tray._guid_live = False
+tray_identity._guid_live = False
 pinfake7 = spy_icon()
 prev_seen = []
 
@@ -718,14 +727,27 @@ def _counting_prev(msg):
 
 
 for msg in (win32.WM_TASKBARCREATED, win32.WM_DISPLAYCHANGE):
-    pinfake7._message_handlers[msg] = tray._reclaim_chained(
+    pinfake7._message_handlers[msg] = tray_identity._reclaim_chained(
         msg, _counting_prev(msg), pinfake7)
+# a verified single identity needs no Shell call at all now that
+# _clear_slot skips a not-live delete: an UNCONDITIONAL reconcile is
+# observed at the oracle (every reconcile must probe the Shell)
+probes7 = []
+_rect7 = d7.get_rect
+
+
+def _counting_rect7(hwnd, uid, guid_item):
+    probes7.append((hwnd, uid, guid_item is not None))
+    return _rect7(hwnd, uid, guid_item)
+
+
+tray_identity._GET_RECT = _counting_rect7
 counts = []
 for msg in (win32.WM_TASKBARCREATED, win32.WM_DISPLAYCHANGE,
             win32.WM_DISPLAYCHANGE):
-    n = len(d7.calls)
+    n = len(probes7)
     pinfake7._message_handlers[msg](0, 0)
-    counts.append(len(d7.calls) - n)
+    counts.append(len(probes7) - n)
 adds7 = [e for e in d7.calls if e[0] == win32.NIM_ADD]
 if any(c == 0 for c in counts):
     p7 = False
@@ -747,6 +769,259 @@ if len(prev_seen) != 3:
 if p7:
     print("spy PASS: both chained triggers reconcile unconditionally "
           "(single-shot dropped), idempotent, no twin")
+else:
+    ok = False
+
+# pin 8 (reviewer gate Dec 24): ORACLE HRESULT MAPPING. S_OK (0) and
+# S_FALSE (1: the icon exists, rect unavailable) count LIVE; E_FAIL
+# (0x80004005) is not found; ANY other HRESULT (E_INVALIDARG on a stale
+# hWnd, 5) is UNKNOWN (None), never "not live".
+p8 = True
+for _hr, _want in ((0, True), (1, True), (0x80004005, False),
+                   (0x80070057, None), (5, None)):
+    tray_identity._GET_RECT = (lambda hr: (lambda *a: hr))(_hr)
+    _got = tray_identity._slot_live(12345, 1, None)
+    if _got is not _want:
+        p8 = False
+        print("spy FAIL: oracle mapping: hr=%s -> %r, want %r"
+              % (hex(_hr), _got, _want))
+if p8:
+    print("spy PASS: oracle HRESULT mapping (S_OK/S_FALSE live, E_FAIL "
+          "not live, other hr unknown)")
+else:
+    ok = False
+
+# pin 9 (reviewer gate Dec 24): UNKNOWN HRESULT LEAVES IDENTITIES ALONE.
+# A pre-seeded live set and a reconcile whose probe answers E_INVALIDARG
+# / 5: ZERO ADD, ZERO DELETE, the latch untouched, one once-info line.
+p9 = True
+_logged9 = 0
+for _hr in (0x80070057, 5):
+    capture.lines[:] = []
+    capture.infos[:] = []
+    d9 = _install_double(refuse_guid=True, live={GUID_KEY})
+    tray_identity._guid_live = True
+    tray_identity._GET_RECT = (lambda hr: (lambda *a: hr))(_hr)
+    fake9 = spy_icon()
+    tray_identity._reconcile(fake9)
+    if d9.calls:
+        p9 = False
+        print("spy FAIL: unknown hr=%s: reconcile called the Shell "
+              "(%d calls) - identities must be left alone"
+              % (hex(_hr), len(d9.calls)))
+    if d9.live != {GUID_KEY}:
+        p9 = False
+        print("spy FAIL: unknown hr=%s: live set changed to %s"
+              % (hex(_hr), sorted(map(str, d9.live))))
+    if tray_identity._guid_live is not True:
+        p9 = False
+        print("spy FAIL: unknown hr=%s: the latch dropped" % hex(_hr))
+    _line = any("identity probe cannot verify" in l
+                for l in capture.infos)
+    if _logged9 == 0 and not _line:
+        p9 = False
+        print("spy FAIL: unknown hr=%s: the once-info line never fired"
+              % hex(_hr))
+    if _logged9 > 0 and _line:
+        p9 = False
+        print("spy FAIL: unknown hr=%s: the probe-unknown line fired "
+              "more than once" % hex(_hr))
+    _logged9 += int(_line)
+if p9:
+    print("spy PASS: unknown HRESULT leaves the identities untouched "
+          "(no ADD, no DELETE, once-info line)")
+else:
+    ok = False
+
+# pin 10 (reviewer gate Dec 24): SETTLE BEATS BEFORE THE LATCH DROP. A
+# refused GUID ADD whose slot only turns live at the 3rd GUID probe (2
+# probes in the old reconcile's flow would have dropped the latch): the
+# settle re-queries ADOPT it - latch stays up, zero uID ADDs, repainted.
+p10 = True
+capture.lines[:] = []
+capture.infos[:] = []
+d10 = _install_double(refuse_guid=True, live=set())
+tray_identity._guid_live = True
+_n10 = [0]
+
+
+def _lagging_rect10(hwnd, uid, guid_item):
+    if guid_item is not None:
+        _n10[0] += 1
+        return 0 if _n10[0] >= 3 else 0x80004005
+    return 0x80004005
+
+
+tray_identity._GET_RECT = _lagging_rect10
+fake10 = spy_icon()
+tray_identity._reconcile(fake10)
+uid_adds10 = [e for e in d10.calls
+              if e[0] == win32.NIM_ADD and not (e[2] & win32.NIF_GUID)]
+if tray_identity._guid_live is not True:
+    p10 = False
+    print("spy FAIL: settle adopt: latch %s, want True"
+          % tray_identity._guid_live)
+if uid_adds10:
+    p10 = False
+    print("spy FAIL: settle adopt: %d uID-only ADD(s) after the slot "
+          "turned live - a twin" % len(uid_adds10))
+if not any("refused GUID add is live in the Shell - adopted" in l
+           for l in capture.infos):
+    p10 = False
+    print("spy FAIL: settle adopt: the adoption INFO line never fired")
+if fake10.updated < 1:
+    p10 = False
+    print("spy FAIL: settle adopt: the adopted slot was not repainted")
+if p10:
+    print("spy PASS: settle beats: a refused GUID ADD whose slot turns "
+          "live during the beats is adopted (latch up, zero uID ADDs)")
+else:
+    ok = False
+
+# pin 11 (reviewer gate Dec 24, NOTE 5): CLEAR-SLOT FIRST-PROBE SKIP +
+# S_FALSE COUNTS LIVE. A slot the oracle says is NOT live needs no
+# NIM_DELETE at all; an S_FALSE (hr=1) slot is live and is deleted by
+# query until the oracle says it is gone.
+p11 = True
+d11 = _install_double(refuse_guid=True, live=set())
+tray_identity._guid_live = True
+_before11 = len(d11.calls)
+_ok11 = tray_identity._clear_slot(12345, 1, tray_identity._GUID_ITEM)
+if _ok11 is not True or len(d11.calls) != _before11:
+    p11 = False
+    print("spy FAIL: clear-slot first-probe skip: not-live slot -> %r "
+          "with %d Shell calls, want True and 0"
+          % (_ok11, len(d11.calls) - _before11))
+d11b = _install_double(refuse_guid=True, live={GUID_KEY})
+tray_identity._guid_live = True
+
+
+def _rect11b(hwnd, uid, guid_item):
+    key = (("guid", _guid_bytes(guid_item)) if guid_item is not None
+           else ("uid", hwnd, uid))
+    return 1 if key in d11b.live else 0x80004005
+
+
+tray_identity._GET_RECT = _rect11b
+_ok11b = tray_identity._clear_slot(12345, 1, tray_identity._GUID_ITEM)
+if (_ok11b is not True or d11b.live != set()
+        or not any(e[0] == win32.NIM_DELETE and (e[2] & win32.NIF_GUID)
+                   for e in d11b.calls)):
+    p11 = False
+    print("spy FAIL: S_FALSE live: clear_slot -> %r live=%s calls=%d, "
+          "want True, empty, one GUID DELETE"
+          % (_ok11b, sorted(map(str, d11b.live)), len(d11b.calls)))
+if p11:
+    print("spy PASS: clear-slot skips a not-live delete; S_FALSE counts "
+          "live and is cleared by query")
+else:
+    ok = False
+
+# pin 12 (reviewer gate Dec 24, NOTE 7): the timer path only POSTS the
+# private reconcile message (never Shell_NotifyIcon from the timer
+# thread); _ready registers the tick handler; _force_current_image
+# resets Tray._state and calls icon._update_icon(). Fake-only.
+p12 = True
+capture.lines[:] = []
+capture.infos[:] = []
+d12 = _install_double(refuse_guid=True, live={GUID_KEY})
+tray_identity._guid_live = True
+posted12 = []
+_saved_pm = win32.PostMessage
+_saved_time = tray.time
+
+
+class _FakeTime:
+    @staticmethod
+    def sleep(_s):
+        return None
+
+    @staticmethod
+    def monotonic():
+        return time.monotonic()
+
+
+win32.PostMessage = lambda hwnd, msg, wp, lp: posted12.append(
+    (hwnd, msg, wp, lp)) or 1
+tray.time = _FakeTime
+try:
+    _t12 = tray.Tray(None, {})
+    _ficon12 = spy_icon()
+    _t12._reconcile_timers(_ficon12)
+finally:
+    win32.PostMessage = _saved_pm
+    tray.time = _saved_time
+if (not tray_identity._RECONCILE_TICK or len(posted12) != 3
+        or any(hwnd != _ficon12._hwnd
+               or msg != tray_identity._RECONCILE_TICK
+               for hwnd, msg, _wp, _lp in posted12)):
+    p12 = False
+    print("spy FAIL: timer path: posted %r (tick=%s), want 3 x (%s, "
+          "the private reconcile message)"
+          % (posted12, tray_identity._RECONCILE_TICK, _ficon12._hwnd))
+if d12.calls:
+    p12 = False
+    print("spy FAIL: timer path: the timer thread called the Shell (%d "
+          "calls) - it must only POST" % len(d12.calls))
+
+
+class _ready_icon(spy_icon):
+    def __init__(self):
+        super().__init__()
+        self.visible = False
+        self.menu_updates = 0
+        self.notified = []
+        self._message_handlers = {
+            win32.WM_TASKBARCREATED: lambda w, l: 0,
+            win32.WM_DISPLAYCHANGE: lambda w, l: 0,
+        }
+        self._thread = None
+
+    def update_menu(self):
+        self.menu_updates += 1
+
+    def notify(self, *a, **k):
+        self.notified.append(a)
+
+
+class _NoThread:
+    def __init__(self, *a, **k):
+        pass
+
+    def start(self):
+        pass
+
+
+_saved_threading = tray.threading
+_saved_hooked = tray_identity._RECLAIM_HOOKED
+tray.threading = types.SimpleNamespace(Thread=_NoThread,
+                                       Lock=threading.Lock)
+tray_identity._RECLAIM_HOOKED = False
+try:
+    _t12b = tray.Tray(None, {})
+    _ricon = _ready_icon()
+    _t12b._ready(_ricon)
+finally:
+    tray.threading = _saved_threading
+    tray_identity._RECLAIM_HOOKED = _saved_hooked
+_h12 = _ricon._message_handlers.get(tray_identity._RECONCILE_TICK)
+if _h12 != _t12b._on_reconcile_tick:
+    p12 = False
+    print("spy FAIL: _ready did not register _on_reconcile_tick at "
+          "the reconcile tick message (got %r)" % (_h12,))
+_t12c = tray.Tray(None, {})
+_t12c._state = "counting"
+_fake12c = spy_icon()
+_fake12c._tray_sink = _t12c
+tray_identity._force_current_image(_fake12c)
+if _fake12c.updated < 1 or _t12c._state is not None:
+    p12 = False
+    print("spy FAIL: _force_current_image: updated=%d state=%r, want "
+          ">=1 and None" % (_fake12c.updated, _t12c._state))
+if p12:
+    print("spy PASS: timer path posts the private tick only; _ready "
+          "registers the tick handler; _force_current_image resets "
+          "Tray._state and repaints")
 else:
     ok = False
 
