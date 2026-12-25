@@ -288,12 +288,13 @@ class _CamsMixin:
 
     def _log_frame(self, present, score):
         """The frame line, deduped (Dec 24 log-spam fix): a changed
-        verdict (eye, presence, rounded score) confesses at INFO with
+        verdict (presence, rounded score) confesses at INFO with
         the EXACT law-2 format (no suffix - blackvote_test pins it),
         an unchanged repeat is DEBUG, and FRAME_LOG_HEARTBEAT_SEC of
         silence still buys one INFO line so the log shows liveness."""
-        key = (getattr(self, "_vote_index", None), bool(present),
-               round(float(score), 2))
+        # the log line carries no eye; including the rotating eye index
+        # defeats the dedupe on a multi-eye roster (reviewer gate, Dec 24)
+        key = (bool(present), round(float(score), 2))
         now = time.monotonic()
         changed = key != getattr(self, "_frame_log_last", None)
         due = (now - getattr(self, "_frame_log_at", 0.0)) \

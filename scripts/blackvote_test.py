@@ -360,6 +360,55 @@ try:
     print("frame-log OK (transitions at INFO, unchanged at DEBUG, "
           "heartbeat pinned): 20 polls -> 1 INFO")
 
+    # ---- LAW 2c (reviewer gate Dec 24): TWO-EYE ALTERNATING ROSTER.
+    # The owner desk has two camera legs (cam0/cam2): the rotor advances
+    # its cursor every poll, so _note_vote writes an ALTERNATING
+    # _vote_index while both eyes deliver the SAME verdict. The log line
+    # carries no eye, so the dedupe key must NOT include the rotating
+    # index (with it, every poll was "changed": 20 polls -> 20 INFO).
+    PRESENCE[0] = PRESENCE[2] = False
+    _m4 = fresh_monitor(scratch_cfg('index = [0, 2]\n'
+                                    'mode_on = "always_on"\n'))
+    _m4.state = "counting"
+    _dbg4, _inf4, _eyes4 = [], [], []
+
+    class _LevelGrab4(logging.Handler):
+        def emit(self, record):
+            msg = record.getMessage()
+            if msg.startswith("frame:"):
+                if record.levelno == logging.INFO:
+                    _inf4.append(msg)
+                elif record.levelno == logging.DEBUG:
+                    _dbg4.append(msg)
+                _eyes4.append(getattr(_m4, "_vote_index", None))
+
+    _dt4 = _LevelGrab4()
+    _st_log = logging.getLogger("state")
+    _saved_level4 = _st_log.level
+    _st_log.setLevel(logging.DEBUG)
+    _st_log.addHandler(_dt4)
+    try:
+        for _ in range(20):
+            _m4._poll()
+            drain_vote(_m4)
+    finally:
+        _st_log.removeHandler(_dt4)
+        _st_log.setLevel(_saved_level4)
+    assert set(_eyes4) == {0, 2}, \
+        ("the two-eye roster did not vote with both eyes", _eyes4)
+    assert all(_eyes4[i] != _eyes4[i + 1]
+               for i in range(len(_eyes4) - 1)), \
+        ("the voter did not alternate every poll", _eyes4)
+    assert _inf4 == ["frame: present=False score=0.00"], \
+        ("two alternating eyes with the same verdict must still dedupe "
+         "to ONE INFO line", _inf4)
+    assert _dbg4 == (["frame: present=False score=0.00 (unchanged)"]
+                     * (len(_eyes4) - 1)), \
+        ("the unchanged repeats across alternating eyes were not "
+         "DEBUG", len(_dbg4), len(_eyes4))
+    print("frame-log 2-eye OK (alternating voters, same verdict: 20 "
+          "polls -> 1 INFO, %d DEBUG)" % len(_dbg4))
+
     # ---- C) an all-blind desk CONFIRMS NOTHING: several counting
     # turns, and the absence clock never starts (the off-timer feed is
     # the False vote; a blind eye never casts one)
