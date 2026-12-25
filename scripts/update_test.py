@@ -258,8 +258,8 @@ assert 'del "%~f0"' in text, "one-shot: it deletes itself"
 # them - a pre-label insert the `goto install` jumps over would be
 # dead code on the normal death path, the deviation the dossier's
 # literal wording hides) and BEFORE msiexec; one echo names the
-# folder into the console; update.bat mirrors the lines before its
-# git pull.
+# folder into the console (now a >> receipt, never bare stdout);
+# update.bat mirrors the lines before its git pull.
 i_lab = text.find(":install")
 assert i_lab > 0 and i_lab < text.find("%bkdir%\\profiles.json.bak") \
     < text.find("%bkdir%\\config.toml.bak") < text.find("msiexec /i "), \
@@ -267,6 +267,22 @@ assert i_lab > 0 and i_lab < text.find("%bkdir%\\profiles.json.bak") \
     "before the install verb"
 assert 'echo store backed up to %bkdir%' in text, \
     "the echo naming the backup folder is gone"
+# NO BARE STDOUT WRITES (Dec 2 live: a bare echo into the DETACHED
+# parent's NULL stdout killed cmd at that line - "The process tried
+# to write to a nonexistent pipe." - copies ran, msiexec never did).
+lines = text.splitlines()
+for _i, _ln in enumerate(lines[1:], start=2):
+    _s = _ln.strip().lstrip("@").strip()
+    if _s.lower().startswith("echo") and (_s.lower() == "echo" or _s[4:5] in " \t"):
+        assert ">" in _s, \
+            "bare stdout write at apply.bat line %d: %r" % (_i, _ln)
+assert '>>"%rlog%" echo [%date% %time%] handoff started pid=1234' in text, \
+    "the first receipt must name the handoff start"
+assert 0 < text.find("handoff started pid=1234") < text.find("taskkill /F /PID 1234"), \
+    "handoff-started receipt precedes the killer"
+assert text.find('mkdir "C:\\a\\PanelBoss\\logs"') > 0 \
+    and text.find('mkdir "C:\\a\\PanelBoss\\logs"') < text.find("handoff started pid=1234"), \
+    "the receipt folder is made before the first receipt writes"
 ub = open(os.path.join(os.path.dirname(os.path.dirname(
              os.path.abspath(__file__))), "update.bat"),
           encoding="utf-8").read()
