@@ -55,6 +55,40 @@ if (-not (Get-Child models\*.onnx -ErrorAction SilentlyContinue)) {
     Write-Host ("found models\yolo11n.onnx after {((Get-Date) - $start).TotalSeconds} s")
 }
 
+# 3b. sha256-pinned identity models (YuNet MIT, SFace Apache-2.0 upstream
+#     label; opencv_zoo mirrors tried in order; gitignored models\*.onnx)
+$identityModels = @(
+    @{ File = 'face_detection_yunet_2023mar.onnx'; Size = 232589;
+       Sha = '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4';
+       Urls = @('https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx',
+                'https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx') },
+    @{ File = 'face_recognition_sface_2021dec.onnx'; Size = 38696353;
+       Sha = '0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79';
+       Urls = @('https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx',
+                'https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx') }
+)
+foreach ($m in $identityModels) {
+    $out = Join-Path 'models' $m.File
+    if ((Test-Path $out) -and ((Get-FileHash $out -Algorithm SHA256).Hash.ToLower() -eq $m.Sha)) {
+        Write-Host "identity model pinned OK: $out"
+        continue
+    }
+    $got = $false
+    foreach ($url in $m.Urls) {
+        Write-Host "downloading $url ..."
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing -Timeout 120
+            $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+            if ($hash -eq $m.Sha -and (Get-Item $out).Length -eq $m.Size) {
+                $got = $true; break
+            }
+            Write-Host "hash mismatch for $out ($hash); removing"
+            Remove-Item -Force $out -ErrorAction SilentlyContinue
+        } catch { Write-Host $_.Exception }
+    }
+    if (-not $got) { Write-Error "identity model pin failed: $out" }
+}
+
 # 4. remember which interpreter this venv was built from (not portable by
 #    itself; rerun this script after moving the repo)
 @{ python = ($cmd -join ' '); venv = '.\.venv'; created = (Get-Date).ToString('o') } |

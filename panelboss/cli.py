@@ -74,7 +74,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="panelboss")
     parser.add_argument("command", nargs="?", default="run",
                         choices=["run", "cameras", "preview", "config",
-                                "monitors", "enroll", "faces", "cleanup"])
+                                "monitors", "enroll", "faces", "identity",
+                                 "cleanup"])
+    parser.add_argument("--remove", action="store_true",
+                        help="identity command: remove the named identity")
     parser.add_argument("--off-test", action="store_true",
                         help="prove the monitor round trip; always the last "
                              "check before trusting the power control")
@@ -200,6 +203,8 @@ def main(argv=None):
         return _enroll(cfg, args.name)
     if args.command == "faces":
         return _faces(cfg)
+    if args.command == "identity":
+        return _identity(cfg, args.name, args.remove)
     return _run(cfg, bool(args.autostart))       # the monitor runs last
 
 
@@ -600,6 +605,17 @@ def _warm_monitor(cfg, monitor):
         if cfg["faces"]["enabled"]:
             from . import faces as faces_module
             monitor.faces = faces_module.FaceGate()
+        if (cfg.get("identity") or {}).get("enabled"):
+            try:
+                from . import identity as identity_module
+                monitor.identity = identity_module.FaceIdentity(
+                    cfg["identity"])
+                log.info("warm: identity ready (%d enrolled)",
+                         len(monitor.identity.names()))
+            except Exception as exc:
+                log.warning("identity enabled but unavailable (%s); "
+                            "who stays []", exc)
+                monitor.identity = None
         log.info("warm: detector ready in %.1f s; the monitor starts "
                  "pumping", time.monotonic() - t0)
     except Exception as exc:
@@ -786,6 +802,57 @@ def _enroll(cfg, name):
     cam.release()
     name = name or input("name for this face: ")
     print(gate.enroll(frame, name), "enrolled")
+    return 0
+
+
+def _identity(cfg, name, remove=False):
+    """Enroll, list or remove named identities (frozen: timeout_notice)."""
+    log = logging.getLogger("identity")
+    try:
+        from . import identity as identity_module
+        rec = identity_module.FaceIdentity(cfg["identity"])
+    except Exception as exc:
+        msg = "PanelBoss: identity unavailable: %s" % exc
+        print(msg)
+        log.error("%s", msg)
+        if getattr(sys, "frozen", False):
+            timeout_notice(msg, ms=10000)
+        return 1
+
+    def _done(text, level="info"):
+        print(text)
+        getattr(log, level)("%s", text)
+        if getattr(sys, "frozen", False):
+            timeout_notice(text, ms=10000)
+
+    if remove:
+        if not name:
+            _done("identity: --remove needs --name", "error")
+            return 1
+        rec.remove(name)
+        _done("identity: removed %r" % name)
+        return 0
+    if name:
+        from . import camera
+        cam = camera.open_camera(cfg["camera"])
+        try:
+            cam.warm_up()
+            frame = cam.read()
+        finally:
+            cam.release()
+        if frame is None:
+            _done("identity: no camera frame; face the camera and try again",
+                  "error")
+            return 1
+        try:
+            rec.enroll_from_frame(frame, name)
+        except Exception as exc:
+            _done("identity: enroll failed: %s" % exc, "error")
+            return 1
+        _done("identity: enrolled %r" % name)
+        return 0
+    names = rec.names()
+    _done(", ".join(names) if names else "no enrolled identities")
     return 0
 
 

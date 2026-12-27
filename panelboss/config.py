@@ -405,6 +405,13 @@ DEFAULTS = {
                                 # restarts
         "url": "http://127.0.0.1:8765/presence",  # whole URL, no auth
     },
+    "identity": {
+        # default-off consent; owner edits %APPDATA%\PanelBoss\config.toml
+        # and restarts; no settings UI this wave
+        "enabled": False,
+        "threshold": 0.363,
+        "margin": 0.05,
+    },
     "hider": {
         "on": False,              # the faux taskbar strip is consent,
                                   # like everything that touches the
@@ -1537,6 +1544,41 @@ def normalize_presence_push(value):
     return {"enabled": enabled, "url": url}
 
 
+def normalize_identity(value):
+    """[identity] in its in-memory shape: {enabled, threshold, margin}.
+    Default-off consent; bool coercion identical to presence_push's.
+    threshold clamps 0.05..0.95 and margin 0.0..0.5; invalid values log a
+    warning and fall back to stock. Never raises. No UI row this wave."""
+    stock = DEFAULTS["identity"]
+    value = value if isinstance(value, dict) else {}
+    raw_enabled = value.get("enabled", stock["enabled"])
+    if isinstance(raw_enabled, bool):
+        enabled = raw_enabled
+    elif isinstance(raw_enabled, str):
+        enabled = raw_enabled.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        enabled = False
+    raw_threshold = value.get("threshold", stock["threshold"])
+    try:
+        threshold = min(0.95, max(0.05, float(raw_threshold)))
+        if not (0.05 <= threshold <= 0.95):
+            raise ValueError("NaN threshold")
+    except (TypeError, ValueError):
+        log.warning("identity threshold %r is invalid; using stock %r",
+                    raw_threshold, stock["threshold"])
+        threshold = stock["threshold"]
+    raw_margin = value.get("margin", stock["margin"])
+    try:
+        margin = min(0.5, max(0.0, float(raw_margin)))
+        if not (0.0 <= margin <= 0.5):
+            raise ValueError("NaN margin")
+    except (TypeError, ValueError):
+        log.warning("identity margin %r is invalid; using stock %r",
+                    raw_margin, stock["margin"])
+        margin = stock["margin"]
+    return {"enabled": enabled, "threshold": threshold, "margin": margin}
+
+
 def normalize_hotkeys(value):
     """[hotkeys] in its in-memory shape: the three new verbs, each a
     [mods, vk] pair or None (absent = unbound, the default-off law).
@@ -1693,6 +1735,7 @@ def get_config(dir=CONFIG_DIR, initialize=True, verbose=True):
     merged["away"] = normalize_away(merged.get("away"))
     merged["presence_push"] = normalize_presence_push(
         merged.get("presence_push"))
+    merged["identity"] = normalize_identity(merged.get("identity"))
     merged["hider"] = normalize_hider(merged.get("hider"))
     merged["jog"] = normalize_jog(merged.get("jog"))
     merged["dimmer"] = normalize_dimmer(merged.get("dimmer"))
