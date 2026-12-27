@@ -4,6 +4,7 @@ lines 161-178 and 296-429."""
 
 import logging
 import math
+import time
 
 from .. import config
 from .. import display
@@ -15,7 +16,11 @@ log = logging.getLogger("state")
 class _PowerMixin:
 
     def _presence_edge(self, state, reason, score=None):
-        """Opt-in push seam: inert when no sender is wired."""
+        """Opt-in push seam: inert when no sender is wired, and silent
+        while paused/snoozed (display-drain events run before the gate)."""
+        if getattr(self, "paused", False) \
+                or time.monotonic() < getattr(self, "snooze_until", 0.0):
+            return
         p = getattr(self, "presence", None)
         if p is not None:
             p.emit(state, reason, score)

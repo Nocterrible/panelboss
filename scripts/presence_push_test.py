@@ -331,8 +331,26 @@ try:
     m.paused = False; m.snooze_until = time.monotonic() + 999.0
     for t in range(110, 120): m._tick()
     assert m.state == "active" and take(m, rec) == []
+    # QA finding 1: display-drain seams while paused/snoozed push nothing
+    _watcher14 = types.SimpleNamespace(queue=queue.Queue())
+    display.watcher = _watcher14
+    try:
+        for is_paused, until in ((True, 0.0),
+                                 (False, time.monotonic() + 999.0)):
+            m2, rec2, _ = mon()
+            m2.paused = is_paused; m2.snooze_until = until
+            m2.state = "active"
+            m2._notice_screens(200.0, 0.0)   # away/external_dark attempt
+            m2._notice_screens(201.0, 1.0)   # present/input attempt
+            m2.state = "off"; m2.away_status = {"0": True}
+            _watcher14.queue.put(("away_lift", "test", 202.0))
+            _watcher14.queue.put(("session_unlock", "", 203.0))
+            m2._drain_display(203.0)
+            m2.presence.drain()
+            assert rec2 == [] and m2.presence.queue.empty(), (is_paused, rec2)
+    finally: display.watcher = None
 finally: display.get_idle_time = _real_idle
-print("pin 14 paused/snoozed inert OK")
+print("pin 14 paused/snoozed inert OK (ticks + display-drain seams)")
 
 # 15) toggle read live in shared cfg dict at send time
 rec15, cb15 = recorder(); c15 = armed_cfg(); c15["presence_push"]["enabled"] = False
