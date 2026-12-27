@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -1560,18 +1561,20 @@ def normalize_identity(value):
         enabled = False
     raw_threshold = value.get("threshold", stock["threshold"])
     try:
-        threshold = min(0.95, max(0.05, float(raw_threshold)))
-        if not (0.05 <= threshold <= 0.95):
-            raise ValueError("NaN threshold")
+        t = float(raw_threshold)
+        if not math.isfinite(t):
+            raise ValueError("non-finite threshold")
+        threshold = min(0.95, max(0.05, t))
     except (TypeError, ValueError):
         log.warning("identity threshold %r is invalid; using stock %r",
                     raw_threshold, stock["threshold"])
         threshold = stock["threshold"]
     raw_margin = value.get("margin", stock["margin"])
     try:
-        margin = min(0.5, max(0.0, float(raw_margin)))
-        if not (0.0 <= margin <= 0.5):
-            raise ValueError("NaN margin")
+        m = float(raw_margin)
+        if not math.isfinite(m):
+            raise ValueError("non-finite margin")
+        margin = min(0.5, max(0.0, m))
     except (TypeError, ValueError):
         log.warning("identity margin %r is invalid; using stock %r",
                     raw_margin, stock["margin"])

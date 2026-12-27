@@ -37,7 +37,7 @@ if ($Optional) {
 
 # 3. the weights (10.7 MB); the mirrors are tried in order and the first
 #    that returns a file over 1 MB wins
-if (-not (Get-Child models\*.onnx -ErrorAction SilentlyContinue)) {
+if (-not (Test-Path models\yolo11n.onnx)) {
     New-Item -ItemType Directory -Force models | Out-Null
     $urls = @(
         'https://huggingface.co/aaurelions/yolo11n.onnx/resolve/main/yolo11n.onnx',

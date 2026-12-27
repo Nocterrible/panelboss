@@ -5,6 +5,7 @@ gallery, synthetic identify() loop, v2 payload, push dedupe, real state
 seams and sha256-pinned YuNet/SFace models when present.
 """
 import hashlib, json, logging, math, os, queue, re, sys, tempfile
+os.environ["PANELBOSS_CONFIG_DIR"] = tempfile.mkdtemp(prefix="panelboss_pi_")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
 from panelboss import cli, config, dimmer, display, identity as identity_module
@@ -69,6 +70,17 @@ assert junk == stock
 assert any("identity threshold" in l for l in h1.lines), h1.lines
 assert any("identity margin" in l for l in h1.lines), h1.lines
 assert config.normalize_identity(["junk"]) == stock
+h1n = _Grab(); h1n.lines = []; lg.addHandler(h1n)
+try:
+    nan_v = config.normalize_identity({"threshold": float("nan")})
+    nan_m = config.normalize_identity({"margin": float("nan")})
+finally:
+    lg.removeHandler(h1n)
+assert nan_v == stock and nan_m == stock, (nan_v, nan_m)
+assert any("identity threshold" in l and "nan" in l.lower()
+           for l in h1n.lines), h1n.lines
+assert any("identity margin" in l and "nan" in l.lower()
+           for l in h1n.lines), h1n.lines
 print("pin 1 default-off [identity] config + normalize OK")
 
 # 2) cosine threshold + margin (unsure = no who) + fail-closed embeddings
@@ -340,9 +352,11 @@ import panelboss.identity as _cli_identity
 _real_fi = _cli_identity.FaceIdentity
 _real_logdir = config.LOG_DIR
 _real_wcfg = config.write_config
+_real_migrate = config.migrate_once
 try:
     config.LOG_DIR = tempfile.mkdtemp(prefix="panelboss_pi_")
     config.write_config = lambda c, path=None: None
+    config.migrate_once = lambda *a, **kw: None
 
     class _Broken:
         def __init__(self, *a, **kw): raise RuntimeError("missing models")
@@ -357,5 +371,6 @@ finally:
     _cli_identity.FaceIdentity = _real_fi
     config.LOG_DIR = _real_logdir
     config.write_config = _real_wcfg
+    config.migrate_once = _real_migrate
 print("pin 8 model pins + real-model smoke + CLI identity command OK")
 print("ALL PRESENCE IDENTITY PINS GREEN")

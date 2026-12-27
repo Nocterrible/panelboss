@@ -829,7 +829,11 @@ def _identity(cfg, name, remove=False):
         if not name:
             _done("identity: --remove needs --name", "error")
             return 1
-        rec.remove(name)
+        try:
+            rec.remove(name)
+        except Exception as exc:
+            _done("identity: remove failed: %s" % exc, "error")
+            return 1
         _done("identity: removed %r" % name)
         return 0
     if name:
