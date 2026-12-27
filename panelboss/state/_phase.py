@@ -82,7 +82,7 @@ class _PhaseMixin:
                 # stock reading - consistent, never split).
                 if (now - self._blind_since >= BLINDED_AWAY_SEC
                         and dimmer._idle_secs() >= BLINDED_AWAY_SEC):
-                    self._screens_off(now)
+                    self._screens_off_reason(now, "blind_fallback")
                     # LAW LINE ONLY ON ACTUAL DARK: _screens_off can
                     # defer on the fullscreen guard (silent, debug-only);
                     # the streak re-hits every on_poll, so logging
@@ -109,7 +109,8 @@ class _PhaseMixin:
                 # desk falls through and informs, it does not force.
                 if score >= self.inference_cfg["confidence"]:
                     self._force_on(now, "somebody sits at a desk whose screens"
-                                        " the app cannot prove are lit")
+                                        " the app cannot prove are lit",
+                                   wake_reason="camera", score=score)
                     return
             self._schedule_on_poll(now, present, score)
 
@@ -182,7 +183,7 @@ class _PhaseMixin:
     # ------------------------------------------------------ screens are off
     def _off_phase(self, now, idle):
         if idle < 1.0:                           # typing wakes the screens;
-            self._wake(now, None)                # the user is right here
+            self._wake(now, None, wake_reason="input")  # user right here
             return
         if now >= self.next_poll:
             # a door camera voting at night wakes the desk (the owner
@@ -205,4 +206,9 @@ class _PhaseMixin:
                 if (present
                         and score >= self.inference_cfg["confidence"]
                         and self.hits >= self.cfg["inference"]["min_hits"]):
+                    # keep the 2-arg call shape for suites that stub _wake
+                    # (wake_burst_test.py:115); the explicit edge is a
+                    # deduped no-op when _wake is real (it derives the
+                    # camera reason from score itself)
                     self._wake(now, score)
+                    self._presence_edge("present", "camera", float(score))

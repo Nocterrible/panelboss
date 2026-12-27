@@ -14,6 +14,20 @@ log = logging.getLogger("state")
 
 class _PowerMixin:
 
+    def _presence_edge(self, state, reason, score=None):
+        """Opt-in push seam: inert when no sender is wired."""
+        p = getattr(self, "presence", None)
+        if p is not None:
+            p.emit(state, reason, score)
+
+    def _presence_startup(self):
+        """One ready-snapshot: unknown phase resolves to present (R4)."""
+        p = getattr(self, "presence", None)
+        if p is None:
+            return
+        p.emit("away" if self.state == "off" else "present", "startup", None)
+        p.start()
+
     def _post_hold_rows(self):
         """Every transition to a LIT desk re-asks the window to
         re-derive the power-card rows (owner Oct 21: a self-woken
@@ -94,7 +108,7 @@ class _PowerMixin:
             self._hold_bits = bits
         display.set_hold(bits[0], bits[1])
 
-    def _force_on(self, now, reason):
+    def _force_on(self, now, reason, wake_reason="input", score=None):
         """SC_MONITORPOWER ON when the truth was unknown: on lit screens
         the broadcast is a no-op Windows itself sends on resume; on a
         dark desk a restart hid, it is the wake the state machine could
@@ -125,8 +139,12 @@ class _PowerMixin:
         self._restore_layout()
         self._post_hold_rows()               # a lit desk re-dresses the
         #                                    card: gray law from live cfg
+        self._presence_edge(
+            "present", wake_reason,
+            float(score) if wake_reason == "camera" and score is not None
+            else None)
 
-    def _wake(self, now, score):
+    def _wake(self, now, score, wake_reason=None):
         wakesnap.wake(score)          # the who-woke-it log (panelboss/
                                       # wakesnap): every wake writes a
                                       # row, falsy score = the input
@@ -167,6 +185,11 @@ class _PowerMixin:
         self.next_poll = now + self.on_poll()
         self._restore_layout()
         self._post_hold_rows()               # the wake re-dresses the card
+        reason = wake_reason or ("camera" if score else "input")
+        self._presence_edge(
+            "present", reason,
+            float(score) if reason == "camera" and score is not None
+            else None)
 
     def _hdr_back(self):
         """HDR the user had at the leaving moment comes home with
@@ -179,7 +202,9 @@ class _PowerMixin:
         log.info("hdr: handed back %d display(s)", len(self._hdr_snap))
         self._hdr_snap = []
 
-    def _screens_off(self, now):
+    def _screens_off(self, now, away_reason="camera"):
+        was_off = (self.state == "off")
+        reason = getattr(self, "_pending_away_reason", None) or away_reason
         if self.guards["fullscreen"] and display.foreground_is_fullscreen():
             log.debug("a fullscreen app owns the display; "
                       "the message never reaches the swap chain")
@@ -241,6 +266,17 @@ class _PowerMixin:
         self.next_poll = now + self.timers["off_poll_sec"]
         log.info("screens off after %.0f s of confirmed absence",
                  elapsed)
+        if reason is not None and not was_off:
+            self._presence_edge("away", reason, None)
+
+    def _screens_off_reason(self, now, reason):
+        """Away reason override that keeps _screens_off(now) stub-compatible
+        for existing 1-arg suites (wake_burst_test.py:193/220/243)."""
+        self._pending_away_reason = reason
+        try:
+            self._screens_off(now)
+        finally:
+            self._pending_away_reason = None
 
     # ------------------------------------------------------- layout memory --
     def _remember_layout(self):

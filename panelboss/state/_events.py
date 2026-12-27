@@ -64,7 +64,7 @@ class _EventsMixin:
                 # the wake, same door the camera knocks on
                 if self.state == "off":
                     log.info("away lifted (%s)", value)
-                    self._wake(now, 0.0)
+                    self._wake(now, 0.0, wake_reason="input")
                 continue
             if event == "session_unlock":
                 # the lock-aware lift (lock-on-away): behind the lock
@@ -75,7 +75,7 @@ class _EventsMixin:
                 was_spell = bool(getattr(self, "away_status", None))
                 if was_spell:
                     log.info("away: lifted on session unlock")
-                    self._wake(now, 0.0)
+                    self._wake(now, 0.0, wake_reason="session_unlock")
                 if not was_spell:
                     # an unlock the blackout spell does NOT own: the
                     # auto arm asks once (a spell-lifted unlock skips
@@ -109,6 +109,7 @@ class _EventsMixin:
                 log.info("screens went dark unasked; adopting and "
                          "running the away chores")
                 self.state = "off"
+                self._presence_edge("away", "external_dark", None)
                 self.hits = 0
                 self.next_poll = now + self.timers["off_poll_sec"]
                 self._screens_off(now)
@@ -155,6 +156,7 @@ class _EventsMixin:
                                    "wake_burst_window_sec"]]
             self.wake_times.append(now)
             self.state = "counting"
+            self._presence_edge("present", "input", None)
             self.hits = 0
             self.next_poll = now + self.on_poll()
             self.absent_since = None             # start a fresh count

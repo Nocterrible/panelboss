@@ -11,6 +11,7 @@ from .. import inputtruth
 from .. import dimmer
 from .. import hider
 from .. import jog
+from .. import presence_push
 from .. import videoeye
 from .. import wakesnap
 from ._preview import FrameBox
@@ -121,6 +122,7 @@ class _BootMixin:
         self._away_hdr = []                   # priors, HDR snapshot
                                               # (see state/_away.py)
         self.power_cfg = config["power"]
+        self.presence = presence_push.PresencePush(config)
         self.blockers = {"error": "not checked yet", "display": [],
                          "other": []}          # window reads this live
         self.blockers_until = 0.0             # throttle for powercfg
@@ -159,6 +161,7 @@ class _BootMixin:
                                            # ordinary windows die with
                                            # the process - a crash
                                            # unpaints by construction
+        self._presence_startup()           # one opt-in ready snapshot
         while not self.quit:
             d = None
             try:
@@ -169,6 +172,7 @@ class _BootMixin:
                 self._release_camera()     # the honest word is a
                                            # release NOW, cooloff or not
             time.sleep(0.2 if d is None else d)
+        self.presence.stop()               # no goodbye push on quit
         jog.teardown()                     # the ring forgets its place
         hider.teardown()                   # the orderly half of the same
                                            # promise, on every exit path

@@ -80,12 +80,16 @@ $suites = 'startup_test.py', 'hold_test.py', 'motion_test.py',
                                       # sweep, apply.bat's content, the
                                       # FROZEN branch's spawn shape -
                                       # fake urllib, app-up compatible
-    'readme_test.py'                  # the README's figures (Oct 26):
+    'readme_test.py',                 # the README's figures (Oct 26):
                                       # every image path the copy
                                       # references exists on disk, and the
                                       # pump label + [videodim] hole word
                                       # stay verbatim - a reader-facing
                                       # 404 is a broken manual
+    'presence_push_test.py'           # opt-in LighterLeaf presence push
+                                      # (wave presence-push-040): wire
+                                      # format, edges, heartbeat, failure
+                                      # isolation and real state seams
 $dir = Join-Path $root "scripts"
 # ledger 16: the log must be attributable - tip stamp at the head,
 # and DIRTY when the tested worktree differs from it (a stamp that

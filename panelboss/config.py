@@ -396,6 +396,15 @@ DEFAULTS = {
                                 # the law's floor: a spell that grabs
                                 # the session needs asking first
     },
+    "presence_push": {
+        "enabled": False,       # default-off consent (no settings UI in
+                                # this wave): opt-in loopback POST of
+                                # presence edges + 60 s heartbeat to
+                                # LighterLeaf; owner edits
+                                # %APPDATA%\PanelBoss\config.toml and
+                                # restarts
+        "url": "http://127.0.0.1:8765/presence",  # whole URL, no auth
+    },
     "hider": {
         "on": False,              # the faux taskbar strip is consent,
                                   # like everything that touches the
@@ -1502,6 +1511,32 @@ def _norm_hotkey_bound(bound):
     return None
 
 
+def normalize_presence_push(value):
+    """[presence_push] in its in-memory shape: {enabled, url}. Default-off
+    consent - bool kept, '1'/'true'/'yes'/'on' strings opt in, anything
+    else False. The URL is the WHOLE target string and must start with
+    http:// or https:// after stripping, else stock url + one warning;
+    never raises. No NORMALIZE_RULES entry: this section is not a UI row."""
+    stock = DEFAULTS["presence_push"]
+    value = value if isinstance(value, dict) else {}
+    raw_enabled = value.get("enabled", stock["enabled"])
+    if isinstance(raw_enabled, bool):
+        enabled = raw_enabled
+    elif isinstance(raw_enabled, str):
+        enabled = raw_enabled.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        enabled = False
+    raw_url = value.get("url", stock["url"])
+    if isinstance(raw_url, str) and raw_url.strip().startswith(
+            ("http://", "https://")):
+        url = raw_url
+    else:
+        log.warning("presence_push url %r is not an http(s) URL; "
+                    "using stock %r", raw_url, stock["url"])
+        url = stock["url"]
+    return {"enabled": enabled, "url": url}
+
+
 def normalize_hotkeys(value):
     """[hotkeys] in its in-memory shape: the three new verbs, each a
     [mods, vk] pair or None (absent = unbound, the default-off law).
@@ -1656,6 +1691,8 @@ def get_config(dir=CONFIG_DIR, initialize=True, verbose=True):
                           "write failed; recomputed next boot")
     merged.pop("_raw_power", None)
     merged["away"] = normalize_away(merged.get("away"))
+    merged["presence_push"] = normalize_presence_push(
+        merged.get("presence_push"))
     merged["hider"] = normalize_hider(merged.get("hider"))
     merged["jog"] = normalize_jog(merged.get("jog"))
     merged["dimmer"] = normalize_dimmer(merged.get("dimmer"))

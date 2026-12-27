@@ -1,0 +1,348 @@
+"""Opt-in presence push pins 1..15 (offline; no Tk, hardware, live app).
+Scaffold idiom reused from scripts/unknown_state_test.py; pin 2 uses a
+loopback test fixture HTTP server only, never the app listening.
+"""
+import datetime, http.server, json, logging, math, os, queue, sys
+import tempfile, threading, time, types
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import numpy as np
+from panelboss import camera as cam_mod, config, dimmer, display
+from panelboss import inputtruth as _it, presence_push as pp
+from panelboss import wakesnap, wm
+from panelboss.state import PresenceMonitor
+from panelboss.state._phase import BLINDED_AWAY_SEC
+
+_dim = dimmer
+_real_camera = cam_mod.Camera
+
+class _FakeCam:
+    def __init__(self, index=0, warmup=4, width=1280, height=720, **kw): self.index = index
+    def warm_up(self, frames=None): return 1
+    def read(self, timeout=3, screen=None): return np.full((8, 8, 3), 128, np.uint8)
+    def release(self): pass
+    def is_open(self): return True
+
+class _Somebody:
+    def detect(self, frame): return [[0, 0, 8, 8]], np.array([0.9])
+
+class _Grab(logging.Handler):
+    lines = []
+    def emit(self, record): self.lines.append(record.getMessage())
+
+def capture(fn, name="presence_push"):
+    h = _Grab(); h.lines = []; lg = logging.getLogger(name); lg.addHandler(h)
+    try: fn(); return h.lines
+    finally: lg.removeHandler(h)
+
+def drain_vote(m):
+    for op in (getattr(m, "_single_opener", None),
+               getattr(getattr(m, "camera", None), "_opener", None)):
+        if op is None: continue
+        while True:
+            with op.lock:
+                th = [j.thread for j in list(op.inflight.values())
+                      if j is not None and j.thread.is_alive()]
+            if not th: break
+            th[0].join(10)
+
+def scratch_cfg(camera_toml=""):
+    d = tempfile.mkdtemp(prefix="panelboss_pp_")
+    with open(os.path.join(d, "config.toml"), "w", encoding="utf8") as fh:
+        fh.write("[camera]\nenabled = true\n" + camera_toml)
+    c = config.get_config(dir=d, verbose=False)
+    c["power"]["skip_camera_when_blocked"] = False
+    c["power"]["assistant_task"] = False
+    c["power"]["restore_windows"] = False
+    return c
+
+logging.basicConfig(level=logging.INFO)
+cfg = config.get_config(verbose=False)
+_scratch = os.path.join(os.environ.get("TEMP", "."), "panelboss_pp_test_config.toml")
+try: os.remove(_scratch)
+except OSError: pass
+config.write_config = (lambda c, path=None, _w=config.write_config: _w(c, _scratch))
+cfg["power"]["assistant_task"] = False
+cfg["power"]["skip_camera_when_blocked"] = False
+cfg["recovery"]["wake_policy"] = "off"
+cfg["recovery"]["leave_on_grace_sec"] = 0
+cfg["inference"]["confidence"] = 0.45
+cfg["away"]["mode"] = "off"
+cfg["presence_push"]["enabled"] = False
+sent = []
+display.wake = lambda *a, **k: sent.append("wake")
+display.turn_off = lambda *a, **k: sent.append("off")
+display.set_hold = lambda *a, **k: None
+display.foreground_is_fullscreen = lambda: False
+display.watch = lambda *a, **k: None
+wm.monitors = lambda: []
+wm.session_is_remote = lambda: False
+wakesnap.wake = lambda *a, **k: None
+import panelboss.hider as _hider, panelboss.jog as _jog
+_hider.boot = _hider.teardown = _jog.teardown = dimmer.teardown = lambda: None
+
+def armed_cfg():
+    c = scratch_cfg(); c["presence_push"]["enabled"] = True; return c
+
+def recorder():
+    rec = []
+    return rec, (lambda url, item, timeout: rec.append((url, item, timeout)) or 200)
+
+def mon(poster=None, detector=None):
+    rec, cb = recorder()
+    m = PresenceMonitor(armed_cfg(), detector=detector)
+    m.presence.poster = poster or cb
+    m.presence._next_beat = math.inf   # no daemon/beat noise in edge pins
+    m._release_camera = m._hold_camera = m._drain_tray = lambda: None
+    return m, rec, cb
+
+def take(m, rec):
+    m.presence.drain(); out = list(rec); rec.clear(); return out
+
+def _edge_expect(m, rec, state, reason, score=None):
+    out = take(m, rec)
+    assert out and out[-1][1]["state"] == state, (state, reason, out)
+    assert out[-1][1]["reason"] == reason, (state, reason, out)
+    assert out[-1][1]["score"] == score, (state, reason, out)
+
+# 1) default-off: stock config and zero POSTs
+c1 = config.get_config(dir=tempfile.mkdtemp(prefix="panelboss_pp_"), verbose=False)
+assert c1["presence_push"] == {"enabled": False, "url": pp.DEFAULT_URL}
+rec1, cb1 = recorder()
+p1 = pp.PresencePush(c1, poster=cb1, monotonic=lambda: 100.0, wall_clock=lambda: 1000.0)
+p1.emit("present", "startup", None)
+for s, r in (("away", "camera"), ("present", "camera"),
+             ("away", "blind_fallback"), ("present", "input")): p1.emit(s, r, 0.9 if r == "camera" else None)
+p1._next_beat = 100.0; p1.tick(); p1.drain()
+assert not rec1, rec1
+print("pin 1 default-off OK: stock cfg and zero POSTs")
+
+# 2) exact payload shape, UTC Z stamp, JSON, real POST (loopback fixture)
+_seen = []
+class _Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        _seen.append({"method": self.command, "path": self.path,
+                      "headers": dict(self.headers),
+                      "body": self.rfile.read(int(self.headers.get("Content-Length", 0)))})
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()
+try:
+    payload = pp.build_payload("present", "camera", 0.87, now=1700000000.0)
+    assert sorted(payload) == ["reason", "score", "source", "state", "ts", "version"], payload
+    assert payload["version"] == 1 and payload["source"] == "panelboss"
+    assert payload["state"] == "present" and payload["score"] == 0.87
+    assert payload["ts"].endswith("Z")
+    dt = datetime.datetime.fromisoformat(payload["ts"].replace("Z", "+00:00"))
+    assert dt.tzinfo is not None and dt.utcoffset() == datetime.timedelta(0)
+    json.dumps(payload)
+    url2 = "http://127.0.0.1:%d/presence" % srv.server_port
+    assert pp.post(url2, payload, 1.8) == 200
+    assert len(_seen) == 1 and _seen[0]["method"] == "POST"
+    assert _seen[0]["path"] == "/presence"
+    assert _seen[0]["headers"]["Content-Type"] == "application/json"
+    assert json.loads(_seen[0]["body"]) == payload
+finally:
+    srv.shutdown(); srv.server_close(); th.join(2)
+print("pin 2 payload shape + POST headers OK (local stub HTTP server)")
+
+# 3) every reason enum value built; unknown state/reason refused
+rec3, cb3 = recorder(); p3 = pp.PresencePush(armed_cfg(), poster=cb3)
+for r in pp.ALL_REASONS:
+    pl = pp.build_payload("away", r, None, now=1700000000.0)
+    assert pl["reason"] == r and pl["score"] is None
+w = capture(lambda: (p3.emit("bogus", "camera"), p3.emit("present", "bogus")))
+assert len(w) == 2 and p3.queue.empty() and not rec3
+print("pin 3 all 7 reasons + invalid refusal OK")
+
+# 4) config normalization + whole custom URL
+stock = config.DEFAULTS["presence_push"]
+lg = logging.getLogger(); h4 = _Grab(); h4.lines = []; lg.addHandler(h4)
+try: bad = config.normalize_presence_push({"enabled": "YES", "url": "ftp://bad"})
+finally: lg.removeHandler(h4)
+assert bad == {"enabled": True, "url": stock["url"]}
+assert any("presence_push" in l and "ftp://bad" in l for l in h4.lines), h4.lines
+assert all(config.normalize_presence_push({"enabled": s})["enabled"] is True
+           for s in ("1", "true", "yes", "on", " TRUE "))
+assert all(config.normalize_presence_push({"enabled": s})["enabled"] is False
+           for s in (0, 1, "no", "false", None, []))
+assert config.normalize_presence_push(["junk"]) == stock
+custom = "http://127.0.0.1:9999/x"; rec4, cb4 = recorder()
+p4 = pp.PresencePush({"presence_push": {"enabled": True, "url": custom}}, poster=cb4)
+p4.emit("away", "camera"); p4.drain(); assert rec4[0][0] == custom, rec4
+print("pin 4 config normalize + whole URL OK")
+
+# 5) edge dedupe; startup/heartbeat exempt
+rec5, cb5 = recorder()
+p5 = pp.PresencePush(armed_cfg(), poster=cb5, monotonic=lambda: 100.0, wall_clock=lambda: 1000.0)
+p5.emit("away", "camera"); p5.emit("away", "blind_fallback")
+p5.emit("away", "startup"); p5.emit("away", "heartbeat"); p5.drain()
+assert [x[1]["reason"] for x in rec5] == ["camera", "startup", "heartbeat"]
+print("pin 5 edge dedupe OK")
+
+# 6) heartbeat fake clock, score carry, pause liveness (R5)
+rec6, cb6 = recorder(); clock6 = [100.0]
+p6 = pp.PresencePush(armed_cfg(), poster=cb6, monotonic=lambda: clock6[0], wall_clock=lambda: 1000.0)
+p6.emit("present", "startup", None); assert rec6 == []
+p6.tick(); clock6[0] = 159.0; p6.tick(); assert len(rec6) == 1
+p6.emit("away", "camera"); p6.tick()
+p6.emit("present", "camera", 0.93); p6.tick()
+assert len(rec6) == 3 and rec6[2][1]["reason"] == "camera"
+clock6[0] = 160.0; p6.tick()
+assert len(rec6) == 4 and rec6[3][1]["reason"] == "heartbeat"
+assert rec6[3][1]["state"] == "present" and rec6[3][1]["score"] == 0.93
+clock6[0] = 220.0; p6.tick(); assert len(rec6) == 5 and rec6[4][1]["reason"] == "heartbeat"
+m6, rec6m, _ = mon(); m6.paused = True
+m6.presence.emit("present", "startup", None); m6.presence.drain(); rec6m.clear()
+m6.presence._next_beat = clock6[0]; m6.presence.heartbeat(); m6.presence.drain()
+assert len(rec6m) == 1 and rec6m[0][1]["state"] == "present"
+p6.emit("away", "camera"); p6.emit("present", "input")
+clock6[0] = 280.0; p6.tick()
+assert p6.queue.queue[-1]["reason"] == "heartbeat" and p6.queue.queue[-1]["score"] is None
+print("pin 6 heartbeat timing + score + pause liveness OK")
+
+# 7) refused connection: no escapes, one warning per episode
+def _boom(url, item, timeout): raise ConnectionRefusedError("refused")
+rec7 = []
+p7 = pp.PresencePush(armed_cfg(), poster=_boom, monotonic=lambda: 100.0, wall_clock=lambda: 1000.0)
+w7 = capture(lambda: (p7.emit("away", "camera"), p7.emit("present", "input"),
+                      p7.heartbeat(), p7.drain()))
+assert len(w7) == 1 and "ConnectionRefusedError" in w7[0], w7
+t0 = time.perf_counter(); p7.tick(); assert time.perf_counter() - t0 < 0.2
+p7.poster = lambda u, i, t: 200; p7.emit("away", "camera"); p7.drain()
+p7.poster = _boom; p7.emit("present", "input")
+assert len(capture(p7.drain)) == 1
+p7.poster = _boom; p7.heartbeat_sec = 0.05; p7._next_beat = 0.0
+p7.start(); time.sleep(0.2); p7.stop(); assert not p7._thread.is_alive()
+print("pin 7 refused connection + single warning episode OK")
+
+# 8) non-200 failure + 200 success + timeout 1.8
+rec8 = []
+p8 = pp.PresencePush(armed_cfg(), poster=lambda u, i, t: (rec8.append((u, i, t)) or 500))
+p8.emit("away", "camera"); w8 = capture(p8.drain)
+assert len(w8) == 1 and "500" in w8[0]
+p8.poster = lambda u, i, t: (rec8.append((u, i, t)) or 200)
+p8.emit("present", "input"); assert capture(p8.drain) == []
+assert 1.5 < rec8[-1][2] < 2.0
+print("pin 8 non-200 failure + 200 success + timeout OK")
+
+# 9) bounded queue drop-oldest and one warning per full episode
+wall9 = [999.0]; rec9, cb9 = recorder()
+p9 = pp.PresencePush(armed_cfg(), poster=cb9, monotonic=lambda: 100.0,
+                     wall_clock=lambda: (wall9.__setitem__(0, wall9[0] + 1.0) or wall9[0]), queue_max=4)
+w9 = capture(lambda: [p9.emit("present" if i % 2 == 0 else "away", "camera") for i in range(10)])
+assert p9.queue.qsize() == 4
+queued = list(p9.queue.queue)
+assert queued[0]["ts"] != pp.build_payload("present", "camera", None, 1000.0)["ts"], "oldest was not dropped"
+assert len(w9) == 1 and "queue full" in w9[0]
+p9.drain(); assert p9.queue.empty() and len(rec9) == 4
+print("pin 9 queue bound + drop-oldest OK")
+
+# 10) emit never calls poster or blocks
+rec10, cb10 = recorder(); p10 = pp.PresencePush(armed_cfg(), poster=cb10, wall_clock=lambda: 1000.0)
+t0 = time.perf_counter(); p10.emit("away", "camera")
+assert time.perf_counter() - t0 < 0.05 and rec10 == []
+p10.drain(); assert len(rec10) == 1
+print("pin 10 emit non-blocking / poster deferred OK")
+
+# 11) real daemon thread start/stop
+rec11, cb11 = recorder(); p11 = pp.PresencePush(armed_cfg(), poster=cb11, heartbeat_sec=0.05)
+p11.emit("away", "camera"); p11.start()
+deadline = time.monotonic() + 1.5
+while time.monotonic() < deadline and len(rec11) < 3: time.sleep(0.01)
+assert len(rec11) >= 3 and rec11[0][1]["reason"] == "camera", rec11
+assert sum(1 for _, x, _ in rec11 if x["reason"] == "heartbeat") >= 2
+p11.stop(); assert not p11._thread.is_alive()
+print("pin 11 real sender thread OK")
+
+# 12) startup snapshot (unknown -> present, off -> away, run() hook)
+rec12 = []
+m12, rec12, _ = mon(poster=(lambda u, i, t: rec12.append(i) or 200))
+assert m12.state == "unknown"
+m12._presence_startup(); m12.presence.drain()
+assert rec12[-1]["state"] == "present" and rec12[-1]["reason"] == "startup"
+assert rec12[-1]["score"] is None
+m12.presence.stop()
+m12b, rec12b, _ = mon(poster=(lambda u, i, t: rec12b.append(i) or 200))
+m12b.state = "off"; m12b._presence_startup(); m12b.presence.drain()
+assert rec12b[-1]["state"] == "away" and rec12b[-1]["reason"] == "startup"
+m12c, rec12c, _ = mon(poster=(lambda u, i, t: rec12c.append(i) or 200))
+m12c.state = "off"; m12c.quit = True; m12c.run()
+assert rec12c and rec12c[-1]["state"] == "away" and rec12c[-1]["reason"] == "startup"
+print("pin 12 startup snapshot + run() hook OK")
+
+# 13) real state-machine edges (every required reason/caller path)
+m, rec, _ = mon(); m._notice_screens(200.0, 0.0)
+_edge_expect(m, rec, "away", "external_dark")
+m._notice_screens(201.0, 1.0); _edge_expect(m, rec, "present", "input")
+m, rec, _ = mon(); m._poll = lambda: (False, 0.1); m._on_phase(100.0, idle=90.0)
+for t in range(101, 166):
+    m._on_phase(float(t), idle=90.0)
+    if m.state == "off": break
+assert m.state == "off"; _edge_expect(m, rec, "away", "camera")
+_real_pump, _real_stock = _it.idle_seconds, display.idle_seconds
+try:
+    m, rec, _ = mon(); m._poll = lambda: (None, None)
+    _it.idle_seconds = lambda: 310.0; display.idle_seconds = lambda: 5.0; _dim._PUMP_ON = True
+    for t in range(100, 411):
+        m._on_phase(float(t), idle=90.0)
+        if m.state == "off": break
+    assert m.state == "off"; _edge_expect(m, rec, "away", "blind_fallback")
+finally:
+    _it.idle_seconds, display.idle_seconds = _real_pump, _real_stock; _dim._PUMP_ON = None
+cam_mod.Camera = _FakeCam
+try:
+    m, rec, _ = mon(detector=_Somebody()); m.state = "off"; m.next_poll = 200.0; t = 210.0
+    for _ in range(4 * m.cfg["inference"]["min_hits"] + 4):
+        m._off_phase(t, idle=30.0); drain_vote(m)
+        if m.state != "off": break
+        t += 1.0
+    assert m.state == "counting"; out = take(m, rec)
+    assert len(out) == 1 and out[0][1]["state"] == "present"
+    assert out[0][1]["reason"] == "camera" and out[0][1]["score"] == 0.9
+finally: cam_mod.Camera = _real_camera
+m, rec, _ = mon(); m.state = "off"; m._off_phase(200.0, idle=0.2)
+_edge_expect(m, rec, "present", "input")
+_watcher = types.SimpleNamespace(queue=queue.Queue()); display.watcher = _watcher
+try:
+    m, rec, _ = mon(); m.state = "off"
+    _watcher.queue.put(("away_lift", "test", 200.0)); m._drain_display(200.0)
+    _edge_expect(m, rec, "present", "input")
+    m, rec, _ = mon(); m.state = "off"; m.away_status = {"0": True}
+    _watcher.queue.put(("session_unlock", "", 200.0)); m._drain_display(200.0)
+    _edge_expect(m, rec, "present", "session_unlock")
+finally: display.watcher = None
+m, rec, _ = mon(); m.state = "unknown"; m._force_on(200.0, "test")
+_edge_expect(m, rec, "present", "input")
+m, rec, _ = mon(); m.state = "unknown"
+m._force_on(200.0, "test", wake_reason="camera", score=0.9)
+_edge_expect(m, rec, "present", "camera", 0.9)
+m._force_on(201.0, "again", wake_reason="camera", score=0.9)
+assert take(m, rec) == []
+print("pin 13 all state-machine edges through real paths OK")
+
+# 14) paused / snoozed: no tick payloads, no state change (R5 heartbeat tested in pin 6)
+_real_idle = display.get_idle_time
+try:
+    display.get_idle_time = lambda: 90.0
+    m, rec, _ = mon(); m.state = "active"; m.paused = True
+    for t in range(100, 110): m._tick()
+    assert m.state == "active" and take(m, rec) == []
+    m.paused = False; m.snooze_until = time.monotonic() + 999.0
+    for t in range(110, 120): m._tick()
+    assert m.state == "active" and take(m, rec) == []
+finally: display.get_idle_time = _real_idle
+print("pin 14 paused/snoozed inert OK")
+
+# 15) toggle read live in shared cfg dict at send time
+rec15, cb15 = recorder(); c15 = armed_cfg(); c15["presence_push"]["enabled"] = False
+p15 = pp.PresencePush(c15, poster=cb15)
+p15.emit("present", "startup", None); assert p15.queue.empty()
+c15["presence_push"]["enabled"] = True
+p15.emit("away", "camera"); p15.drain()
+assert len(rec15) == 1 and rec15[0][1]["state"] == "away"
+c15["presence_push"]["enabled"] = False
+p15.emit("present", "input"); p15.heartbeat(); p15.drain()
+assert len(rec15) == 1 and p15.queue.empty()
+print("pin 15 live enable/disable of shared cfg OK")
+print("ALL PRESENCE PUSH PINS GREEN")
