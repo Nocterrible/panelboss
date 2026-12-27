@@ -49,6 +49,8 @@ class _BootMixin:
         self.detection_cfg = config.setdefault("detection", {})
         self.detector = detector
         self.faces = faces
+        self.identity = None
+        self._identity_who = []   # enrolled names matched on the last positive frame
         self.ui_events = ui_events           # the settings window listens
         self.events = queue.Queue()          # tray commands land here
         self.framebox = FrameBox()           # the debug view reads this

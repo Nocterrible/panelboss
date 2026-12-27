@@ -154,6 +154,8 @@ class _PhaseMixin:
                 self.next_poll = now + self.timers["present_recheck_sec"]
                 self._round = None    # stale off-phase round bookkeeping
                                       # does not cross the wake boundary
+                if getattr(self, "identity", None) is not None:
+                    self._presence_edge("present", "identity", score)
                 return
             # THE GHOST (LAW 1, the 00:47 autopsy, measured 0.6 s): an
             # assist-tier True INFORMS - the hold rows keep the feed

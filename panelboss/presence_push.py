@@ -16,7 +16,7 @@ import threading
 import time
 import urllib.request
 
-VERSION = 1
+VERSION = 2
 DEFAULT_URL = "http://127.0.0.1:8765/presence"
 HEARTBEAT_SEC = 60.0
 SEND_TIMEOUT_SEC = 1.8
@@ -24,21 +24,37 @@ QUEUE_MAX = 32
 SOURCE = "panelboss"
 EDGE_REASONS = ("camera", "input", "session_unlock", "blind_fallback",
                 "external_dark")
-ALL_REASONS = EDGE_REASONS + ("startup", "heartbeat")
+ALL_REASONS = EDGE_REASONS + ("identity", "startup", "heartbeat")
 STATES = ("present", "away")
 
 log = logging.getLogger("presence_push")
 
 
-def build_payload(state, reason, score, now=None):
-    """Wire v1: exact six keys, ISO8601 UTC millisecond stamp with Z."""
+def _who_list(who):
+    """Normalize who to a sorted deduped (case-insensitive) string list."""
+    if not who:
+        return []
+    seen = {}
+    for n in who:
+        if isinstance(n, str):
+            seen.setdefault(n.strip().casefold(), n)
+    return [seen[k] for k in sorted(seen)]
+
+
+def _who_key(who):
+    return frozenset(n.strip().casefold() for n in who)
+
+
+def build_payload(state, reason, score, now=None, who=None):
+    """Wire v2: exact seven keys with always-present who, UTC Z stamp."""
     t = time.time() if now is None else now
     ts = datetime.datetime.fromtimestamp(
         t, datetime.timezone.utc).isoformat(timespec="milliseconds").replace(
             "+00:00", "Z")
     return {"ts": ts, "state": state, "source": SOURCE,
             "score": None if score is None else float(score),
-            "reason": reason, "version": VERSION}
+            "reason": reason, "version": VERSION,
+            "who": list(_who_list(who))}
 
 
 def post(url, payload, timeout):
@@ -68,6 +84,7 @@ class PresencePush:
         self._stop = threading.Event()
         self._last_state = None
         self._last_score = None
+        self._last_who = []
         self._fail_logged = False
         self._drop_logged = False
         self._next_beat = None
@@ -84,29 +101,44 @@ class PresencePush:
     def _url(self):
         return self._section().get("url") or DEFAULT_URL
 
-    def emit(self, state, reason, score=None):
-        """Edges dedupe same-state repeats; startup/heartbeat are exempt."""
+    def emit(self, state, reason, score=None, who=None):
+        """Edges dedupe same-state repeats; identity dedupes unchanged who.
+
+        who is always carried as a normalized list; identity while away is
+        refused. startup/heartbeat are exempt from the edge dedupe.
+        """
         if state not in STATES or reason not in ALL_REASONS:
             log.warning("presence push refused invalid state=%r reason=%r",
                         state, reason)
             return
-        if reason in EDGE_REASONS and state == self._last_state:
+        who_l = [] if state == "away" else _who_list(who)
+        if reason == "identity" and state != "present":
+            log.warning("presence push refused identity while state=%r",
+                        state)
+            return
+        if reason == "identity":
+            if state == self._last_state and _who_key(who_l) == _who_key(
+                    self._last_who):
+                return
+        elif reason in EDGE_REASONS and state == self._last_state:
             return
         self._last_state = state
         self._last_score = None if score is None else float(score)
+        self._last_who = who_l
         if reason == "startup":
             self._next_beat = self._monotonic() + self.heartbeat_sec
         if not self._enabled():
             return
         self._enqueue(build_payload(state, reason, self._last_score,
-                                    self._wall_clock()))
+                                    self._wall_clock(), who=self._last_who))
 
     def heartbeat(self):
-        """Repeat the last emitted state and its score (R5)."""
+        """Repeat the last emitted state, score and who-set (R5/v2)."""
         if not self._enabled() or self._last_state is None:
             return
         self._enqueue(build_payload(self._last_state, "heartbeat",
-                                    self._last_score, self._wall_clock()))
+                                    self._last_score, self._wall_clock(),
+                                    who=self._last_who))
 
     def _enqueue(self, payload):
         """Bounded queue with drop-oldest; never raises."""

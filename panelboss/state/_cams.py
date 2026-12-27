@@ -271,6 +271,11 @@ class _CamsMixin:
         score = float(scores.max()) if len(scores) else 0.0
         if self.faces is not None:                     # only known faces count
             present = present and self.faces.known(frame)
+        if present and getattr(self, "identity", None) is not None:
+            try:
+                self._identity_who = self.identity.identify(frame)
+            except Exception:
+                log.exception("identity: identify failed; keeping last who")
         self.framebox.put(frame, boxes, scores)        # the debug view sees
                                                        # the same truth
         if present and self.state == "off":

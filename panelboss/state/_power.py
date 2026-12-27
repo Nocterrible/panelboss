@@ -21,16 +21,22 @@ class _PowerMixin:
         if getattr(self, "paused", False) \
                 or time.monotonic() < getattr(self, "snooze_until", 0.0):
             return
+        if state == "away":
+            self._identity_who = []
         p = getattr(self, "presence", None)
         if p is not None:
-            p.emit(state, reason, score)
+            p.emit(state, reason, score,
+                   who=(list(getattr(self, "_identity_who", []))
+                        if state == "present" else []))
 
     def _presence_startup(self):
         """One ready-snapshot: unknown phase resolves to present (R4)."""
         p = getattr(self, "presence", None)
         if p is None:
             return
-        p.emit("away" if self.state == "off" else "present", "startup", None)
+        p.emit("away" if self.state == "off" else "present", "startup", None,
+               who=([] if self.state == "off"
+                    else list(getattr(self, "_identity_who", []))))
         p.start()
 
     def _post_hold_rows(self):
