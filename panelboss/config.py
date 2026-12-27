@@ -407,11 +407,13 @@ DEFAULTS = {
         "url": "http://127.0.0.1:8765/presence",  # whole URL, no auth
     },
     "identity": {
-        # default-off consent; owner edits %APPDATA%\PanelBoss\config.toml
-        # and restarts; no settings UI this wave
+        # default-off consent; settings UI lives in the Detection tab
+        # faces flyout; config.toml remains the source of truth for
+        # threshold/margin
         "enabled": False,
         "threshold": 0.363,
         "margin": 0.05,
+        "save_unknown": False,
     },
     "hider": {
         "on": False,              # the faux taskbar strip is consent,
@@ -1546,10 +1548,12 @@ def normalize_presence_push(value):
 
 
 def normalize_identity(value):
-    """[identity] in its in-memory shape: {enabled, threshold, margin}.
+    """[identity] in its in-memory shape:
+    {enabled, threshold, margin, save_unknown}.
     Default-off consent; bool coercion identical to presence_push's.
     threshold clamps 0.05..0.95 and margin 0.0..0.5; invalid values log a
-    warning and fall back to stock. Never raises. No UI row this wave."""
+    warning and fall back to stock. Never raises. Settings UI is the
+    Detection tab faces flyout."""
     stock = DEFAULTS["identity"]
     value = value if isinstance(value, dict) else {}
     raw_enabled = value.get("enabled", stock["enabled"])
@@ -1559,6 +1563,13 @@ def normalize_identity(value):
         enabled = raw_enabled.strip().lower() in ("1", "true", "yes", "on")
     else:
         enabled = False
+    raw_save = value.get("save_unknown", stock["save_unknown"])
+    if isinstance(raw_save, bool):
+        save_unknown = raw_save
+    elif isinstance(raw_save, str):
+        save_unknown = raw_save.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        save_unknown = False
     raw_threshold = value.get("threshold", stock["threshold"])
     try:
         t = float(raw_threshold)
@@ -1579,7 +1590,8 @@ def normalize_identity(value):
         log.warning("identity margin %r is invalid; using stock %r",
                     raw_margin, stock["margin"])
         margin = stock["margin"]
-    return {"enabled": enabled, "threshold": threshold, "margin": margin}
+    return {"enabled": enabled, "threshold": threshold, "margin": margin,
+            "save_unknown": save_unknown}
 
 
 def normalize_hotkeys(value):
