@@ -86,10 +86,12 @@ $suites = 'startup_test.py', 'hold_test.py', 'motion_test.py',
                                       # pump label + [videodim] hole word
                                       # stay verbatim - a reader-facing
                                       # 404 is a broken manual
-    'presence_push_test.py'           # opt-in LighterLeaf presence push
+    'presence_push_test.py',          # opt-in LighterLeaf presence push
                                       # (wave presence-push-040): wire
                                       # format, edges, heartbeat, failure
                                       # isolation and real state seams
+    'presence_identity_test.py'       # wave presence-identity-041: named-face
+                                      # identity pins, matcher, payload v2
 $dir = Join-Path $root "scripts"
 # ledger 16: the log must be attributable - tip stamp at the head,
 # and DIRTY when the tested worktree differs from it (a stamp that

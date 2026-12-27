@@ -128,10 +128,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 srv = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
 th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()
 try:
+    # v2 contract (ledger 2996 / wave presence-identity-041): the seventh
+    # "who" key is always present; who defaults to [].
     payload = pp.build_payload("present", "camera", 0.87, now=1700000000.0)
-    assert sorted(payload) == ["reason", "score", "source", "state", "ts", "version"], payload
-    assert payload["version"] == 1 and payload["source"] == "panelboss"
+    assert sorted(payload) == ["reason", "score", "source", "state", "ts", "version", "who"], payload
+    assert payload["version"] == 2 and payload["source"] == "panelboss"
     assert payload["state"] == "present" and payload["score"] == 0.87
+    assert payload["who"] == []
+    assert pp.build_payload("present", "identity", 0.87, who=["wife"])["who"] == ["wife"]
     assert payload["ts"].endswith("Z")
     dt = datetime.datetime.fromisoformat(payload["ts"].replace("Z", "+00:00"))
     assert dt.tzinfo is not None and dt.utcoffset() == datetime.timedelta(0)
@@ -148,12 +152,13 @@ print("pin 2 payload shape + POST headers OK (local stub HTTP server)")
 
 # 3) every reason enum value built; unknown state/reason refused
 rec3, cb3 = recorder(); p3 = pp.PresencePush(armed_cfg(), poster=cb3)
+assert len(pp.ALL_REASONS) == 8 and "identity" in pp.ALL_REASONS
 for r in pp.ALL_REASONS:
     pl = pp.build_payload("away", r, None, now=1700000000.0)
     assert pl["reason"] == r and pl["score"] is None
 w = capture(lambda: (p3.emit("bogus", "camera"), p3.emit("present", "bogus")))
 assert len(w) == 2 and p3.queue.empty() and not rec3
-print("pin 3 all 7 reasons + invalid refusal OK")
+print("pin 3 all 8 reasons + invalid refusal OK")
 
 # 4) config normalization + whole custom URL
 stock = config.DEFAULTS["presence_push"]
