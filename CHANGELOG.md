@@ -1,5 +1,18 @@
 # PanelBoss changelog
 
+## 0.4.1 (in development)
+
+- Named-face presence identity for LighterLeaf lighting cues: default-off
+  [identity] section with two sha256-pinned OpenCV Zoo models (YuNet MIT,
+  SFace Apache-2.0 upstream label), CLI-only enrollment into identity.npz
+  (128-d float32 embeddings, never images) and a cosine+margin matcher
+  that leaves unsure matches unnamed. Presence push moves to v2 with
+  seven keys including an always-present "who" array and a new "identity"
+  reason emitted when the who-set changes while present; away always
+  clears who and heartbeats carry the last known who. Recognition runs
+  only on frames where the YOLO person detector already fired, and a
+  failed or disabled identity build leaves presence timing untouched.
+
 ## 0.4.0 (in development)
 
 - Video dim (the dim-around-the-playing-video eye): with [videodim]
