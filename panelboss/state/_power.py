@@ -125,6 +125,10 @@ class _PowerMixin:
         dark desk a restart hid, it is the wake the state machine could
         not deduce. Free insurance, taken once per boot."""
         log.info("%s - sending the harmless power-on", reason)
+        self._presence_edge(
+            "present", wake_reason,
+            float(score) if wake_reason == "camera" and score is not None
+            else None)
         self._release_camera()                   # exclusive device, same
         self._away_lift()                        # dance as _wake: a
         self._away_boot_belt()                   # dim spell never slept,
@@ -150,10 +154,6 @@ class _PowerMixin:
         self._restore_layout()
         self._post_hold_rows()               # a lit desk re-dresses the
         #                                    card: gray law from live cfg
-        self._presence_edge(
-            "present", wake_reason,
-            float(score) if wake_reason == "camera" and score is not None
-            else None)
 
     def _wake(self, now, score, wake_reason=None):
         wakesnap.wake(score)          # the who-woke-it log (panelboss/
@@ -176,6 +176,13 @@ class _PowerMixin:
             log.info("waking after %.0f s of absence (score %.2f)",
                      now - self.last_present if self.last_present else -1,
                      score)
+        # present edge rides the wake decision, before the blocking
+        # display.wake tail (measured 1.6-2.5 s of push delay lived there)
+        reason = wake_reason or ("camera" if score else "input")
+        self._presence_edge(
+            "present", reason,
+            float(score) if reason == "camera" and score is not None
+            else None)
         self._release_camera()                   # the device is exclusive;
                                                  # release before the paint
         self._away_lift()                        # comes off the panels
@@ -196,11 +203,6 @@ class _PowerMixin:
         self.next_poll = now + self.on_poll()
         self._restore_layout()
         self._post_hold_rows()               # the wake re-dresses the card
-        reason = wake_reason or ("camera" if score else "input")
-        self._presence_edge(
-            "present", reason,
-            float(score) if reason == "camera" and score is not None
-            else None)
 
     def _hdr_back(self):
         """HDR the user had at the leaving moment comes home with

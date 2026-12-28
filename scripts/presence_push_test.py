@@ -527,4 +527,122 @@ assert len(w20h) == 1 and w20h[0][0] == "INFO", w20h
 assert "presence push sent state=away reason=heartbeat ts=" in w20h[0][1], w20h[0][1]
 assert "attempt=1/1 result=200 took_ms=" in w20h[0][1], w20h[0][1]
 print("pin 20 attempt log fields OK")
+
+# 21) _wake ordering: present edge before the blocking display.wake tail
+_order21 = []
+class _StateGrab21(logging.Handler):
+    def emit(self, record):
+        if record.getMessage().startswith("waking after"):
+            _order21.append("log")
+m21, rec21, _ = mon()
+_real_emit21 = m21.presence.emit
+m21.presence.emit = lambda *a, **k: (
+    _order21.append("emit") or _real_emit21(*a, **k))
+m21._release_camera = lambda: _order21.append("release_camera")
+m21._away_lift = lambda: _order21.append("away_lift")
+_lg21 = logging.getLogger("state"); _h21 = _StateGrab21()
+_dw21, _ws21 = display.wake, wakesnap.wake
+_lg21.addHandler(_h21)
+try:
+    display.wake = lambda *a, **k: _order21.append("wake")
+    wakesnap.wake = lambda *a, **k: _order21.append("wakesnap")
+    m21._wake(1000.0, 0.9)
+finally:
+    display.wake, wakesnap.wake = _dw21, _ws21
+    _lg21.removeHandler(_h21)
+assert _order21[:6] == ["wakesnap", "log", "emit", "release_camera",
+                        "away_lift", "wake"], _order21
+assert len(take(m21, rec21)) == 1
+print("pin 21 _wake ordering OK")
+
+# 22) _force_on ordering: present edge before release_camera/away_lift/wake
+_order22 = []
+m22, rec22, _ = mon()
+_real_emit22 = m22.presence.emit
+m22.presence.emit = lambda *a, **k: (
+    _order22.append("emit") or _real_emit22(*a, **k))
+m22._release_camera = lambda: _order22.append("release_camera")
+m22._away_lift = lambda: _order22.append("away_lift")
+_dw22 = display.wake
+try:
+    display.wake = lambda *a, **k: _order22.append("wake")
+    m22.state = "unknown"
+    m22._force_on(200.0, "test", wake_reason="camera", score=0.9)
+finally:
+    display.wake = _dw22
+assert _order22[:4] == ["emit", "release_camera", "away_lift", "wake"], _order22
+assert len(take(m22, rec22)) == 1
+print("pin 22 _force_on ordering OK")
+
+# 23) one push + one log line per wake (dedupe across top emit and _off_phase)
+cam_mod.Camera = _FakeCam
+try:
+    m23a, rec23a, _ = mon(detector=_Somebody())
+    m23a.state = "off"; m23a.next_poll = 200.0; t = 210.0
+    for _ in range(4 * m23a.cfg["inference"]["min_hits"] + 4):
+        m23a._off_phase(t, idle=30.0); drain_vote(m23a)
+        if m23a.state != "off": break
+        t += 1.0
+    assert m23a.state == "counting"
+    w23a = capture_rec(m23a.presence.drain)
+    out23a = list(rec23a); rec23a.clear()
+    assert len(out23a) == 1 and out23a[0][1]["state"] == "present"
+    assert out23a[0][1]["reason"] == "camera" and out23a[0][1]["score"] == 0.9
+    assert len(w23a) == 1 and w23a[0][0] == "INFO" and \
+        "presence push sent state=present reason=camera" in w23a[0][1], w23a
+finally:
+    cam_mod.Camera = _real_camera
+m23b, rec23b, _ = mon()
+m23b._wake(1000.0, 0.0, wake_reason="input")
+w23b = capture_rec(m23b.presence.drain)
+out23b = list(rec23b); rec23b.clear()
+assert len(out23b) == 1 and out23b[0][1]["state"] == "present"
+assert out23b[0][1]["reason"] == "input" and out23b[0][1]["score"] is None, out23b
+assert len(w23b) == 1 and w23b[0][0] == "INFO" and \
+    "presence push sent state=present reason=input" in w23b[0][1], w23b
+m23c, rec23c, _ = mon()
+m23c._wake(1000.0, 0.0, wake_reason="session_unlock")
+w23c = capture_rec(m23c.presence.drain)
+out23c = list(rec23c); rec23c.clear()
+assert len(out23c) == 1 and out23c[0][1]["state"] == "present"
+assert out23c[0][1]["reason"] == "session_unlock" and \
+    out23c[0][1]["score"] is None, out23c
+assert len(w23c) == 1 and w23c[0][0] == "INFO" and \
+    "presence push sent state=present reason=session_unlock" in w23c[0][1], w23c
+print("pin 23 one push + one log line per wake OK")
+
+# 24) payload/who unchanged + paused guard on the top emit
+m24, rec24, _ = mon(); m24._identity_who = ["wife"]
+m24._wake(1000.0, 0.9)
+out24 = take(m24, rec24)
+assert len(out24) == 1 and out24[0][1]["state"] == "present"
+assert out24[0][1]["reason"] == "camera" and out24[0][1]["score"] == 0.9
+assert out24[0][1]["who"] == ["wife"], out24
+m24b, rec24b, _ = mon(); m24b._identity_who = ["wife"]
+m24b._wake(1000.0, None, wake_reason="input")
+out24b = take(m24b, rec24b)
+assert len(out24b) == 1 and out24b[0][1]["state"] == "present"
+assert out24b[0][1]["reason"] == "input" and out24b[0][1]["score"] is None
+assert out24b[0][1]["who"] == ["wife"], out24b
+m24c, rec24c, _ = mon(); m24c.paused = True
+m24c._wake(1000.0, 0.9)
+assert take(m24c, rec24c) == []
+m24c.paused = False
+print("pin 24 payload/who + paused guard OK")
+
+# 25) stubbed-_wake path: _off_phase's trailing present edge still covers
+cam_mod.Camera = _FakeCam
+try:
+    m25, rec25, _ = mon(detector=_Somebody())
+    m25._wake = lambda now, score: None
+    m25.state = "off"; m25.next_poll = 200.0; t = 210.0
+    for _ in range(4 * m25.cfg["inference"]["min_hits"] + 4):
+        m25._off_phase(t, idle=30.0); drain_vote(m25)
+        if m25.state != "off": break
+        t += 1.0
+    assert m25.state == "off"
+    _edge_expect(m25, rec25, "present", "camera", 0.9)
+finally:
+    cam_mod.Camera = _real_camera
+print("pin 25 stubbed-_wake _off_phase edge OK")
 print("ALL PRESENCE PUSH PINS GREEN")
