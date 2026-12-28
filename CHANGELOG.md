@@ -1,5 +1,11 @@
 # PanelBoss changelog
 
+## 0.4.3 (in development)
+
+- The lights react on the same beat the screens start waking: the wake
+  message now goes out when the wake is decided, not after the screens
+  finish coming back. The presence-push payload is unchanged.
+
 ## 0.4.2 (in development)
 
 - The Detection tab now has a faces flyout behind the button "faces
