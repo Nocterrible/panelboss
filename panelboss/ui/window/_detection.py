@@ -17,6 +17,7 @@ import customtkinter as ctk
 from .. import theme
 from ... import config
 from ._constants import TIMER_SPECS, DEVICE_KEYS, DEVICE_BY_LABEL, PERSON_ROWS, MOTION_ROWS, TIPS
+from . import _facesdata as facesdata
 from ._widgets import SkewCombo
 
 log = logging.getLogger("ui")
@@ -30,12 +31,18 @@ class _DetectionMixin:
         # body - the tab stays legible, every control behind the
         # switch loses its state. Built first so the band (and the
         # camera card beside it) lands under it in the pack order.
+        head = ctk.CTkFrame(page, fg_color="transparent")
+        head.pack(anchor="w", fill="x", padx=theme.S_SECTION,
+                  pady=(theme.S_ROW, 0))
         self.consent_switch = ctk.CTkSwitch(
-            page, text="enable camera detection",
+            head, text="enable camera detection",
             font=self.skin.font(14, "bold"),
             command=self._consent_flipped, **self.skin.switch_style())
-        self.consent_switch.pack(anchor="w", padx=theme.S_SECTION,
-                                 pady=(theme.S_ROW, 0))
+        self.consent_switch.pack(side="left")
+        self.faces_btn = ctk.CTkButton(
+            head, text=facesdata.BUTTON, width=170,
+            command=self._faces_open, **self.skin.secondary())
+        self.faces_btn.pack(side="right")
         self.consent_note = ctk.CTkLabel(page, text="",
                                          font=self.skin.font(11),
                                          wraplength=640, justify="left",

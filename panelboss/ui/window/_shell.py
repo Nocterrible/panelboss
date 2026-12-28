@@ -71,6 +71,7 @@ from ._restore import _RestoreMixin
 from ._power import _PowerMixin
 from ._gaming import _GamingMixin
 from ._general import _GeneralMixin
+from ._faces import _FacesMixin
 
 log = logging.getLogger("ui")
 
@@ -99,6 +100,7 @@ class SettingsWindow(
     _PowerMixin,
     _GamingMixin,
     _GeneralMixin,
+    _FacesMixin,
     ctk.CTk,
 ):
 
