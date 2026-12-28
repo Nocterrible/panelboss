@@ -1,11 +1,13 @@
 """Opt-in presence push to a LighterLeaf-hosted loopback HTTP listener.
 
-SIZE LAW header: one small module (~150 lines) holding wire format, the
+SIZE LAW header: one small module (<300 lines) holding wire format, the
 single urllib network seam, and the daemon sender - splitting a queue
 that small would cost more than it saves. PanelBoss is an HTTP client only
 (no server socket, cli.py:394); default-off consent lives in
-[presence_push].enabled; a dead listener is dropped once per failure
-episode, never retried, and never blocks the 0.2 s state loop.
+[presence_push].enabled; failed edge payloads are retried up to 3 attempts
+300 ms apart on the sender thread with the same payload/ts, while
+heartbeat/identity/startup stay single-attempt, every attempt is logged,
+and the 0.2 s state loop is never blocked.
 """
 
 import datetime
@@ -26,6 +28,8 @@ EDGE_REASONS = ("camera", "input", "session_unlock", "blind_fallback",
                 "external_dark")
 ALL_REASONS = EDGE_REASONS + ("identity", "startup", "heartbeat")
 STATES = ("present", "away")
+EDGE_ATTEMPTS = 3
+RETRY_DELAY_SEC = 0.3
 
 log = logging.getLogger("presence_push")
 
@@ -72,20 +76,24 @@ class PresencePush:
 
     def __init__(self, cfg, poster=None, monotonic=None, wall_clock=None,
                  heartbeat_sec=HEARTBEAT_SEC, timeout=SEND_TIMEOUT_SEC,
-                 queue_max=QUEUE_MAX):
+                 queue_max=QUEUE_MAX, retry_delay=RETRY_DELAY_SEC,
+                 edge_attempts=EDGE_ATTEMPTS):
         self._cfg = cfg
         self.poster = poster or post
         self._monotonic = monotonic or time.monotonic
         self._wall_clock = wall_clock or time.time
         self.heartbeat_sec = heartbeat_sec
         self.timeout = timeout
+        self.retry_delay = float(retry_delay)
+        self.edge_attempts = int(max(1, edge_attempts))
         self.queue = queue.Queue(maxsize=queue_max)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._last_state = None
         self._last_score = None
         self._last_who = []
-        self._fail_logged = False
+        self._retry = None
+        self._retry_gen = 0
         self._drop_logged = False
         self._next_beat = None
         self._thread = None
@@ -141,9 +149,11 @@ class PresencePush:
                                     who=self._last_who))
 
     def _enqueue(self, payload):
-        """Bounded queue with drop-oldest; never raises."""
+        """Bounded queue with drop-oldest; a newer payload supersedes retry."""
         try:
             with self._lock:
+                self._retry = None
+                self._retry_gen += 1
                 self.queue.put_nowait(payload)
                 self._drop_logged = False
             return
@@ -151,6 +161,8 @@ class PresencePush:
             pass
         try:
             with self._lock:
+                self._retry = None
+                self._retry_gen += 1
                 try:
                     self.queue.get_nowait()
                 except queue.Empty:
@@ -162,28 +174,35 @@ class PresencePush:
         except Exception:
             log.exception("presence push enqueue failed")
 
-    def _send(self, item):
-        """One attempt, no retries, one warning per failure episode."""
+    def _attempt(self, payload, attempt, max_attempts):
+        """One POST with exactly one log line; returns True on HTTP 200."""
         if not self._enabled():
-            return
+            return False
         url = self._url()
+        t0 = time.perf_counter()
         try:
-            status = self.poster(url, item, self.timeout)
+            status = self.poster(url, payload, self.timeout)
             ok = status == 200
-            detail = "HTTP %r" % (status,)
+            result = str(status)
         except Exception as exc:
             ok = False
-            detail = "%s: %s" % (type(exc).__name__, exc)
+            result = "%s: %s" % (type(exc).__name__, str(exc)[:120])
+        took_ms = int((time.perf_counter() - t0) * 1000)
+        state, reason, ts = payload["state"], payload["reason"], payload["ts"]
         if ok:
-            self._fail_logged = False
-            return
-        if not self._fail_logged:
-            self._fail_logged = True
-            log.warning("presence push failed to %s (%s); no retry",
-                        url, detail)
+            log.info("presence push sent state=%s reason=%s ts=%s "
+                     "attempt=%d/%d result=%s took_ms=%d",
+                     state, reason, ts, attempt, max_attempts, result, took_ms)
+            return True
+        suffix = " (retrying)" if attempt < max_attempts else " (dropped)"
+        log.warning("presence push failed state=%s reason=%s ts=%s "
+                    "attempt=%d/%d result=%s took_ms=%d%s",
+                    state, reason, ts, attempt, max_attempts, result,
+                    took_ms, suffix)
+        return False
 
     def tick(self):
-        """One sender step; a beat and at most one queued payload."""
+        """One sender step; a beat, one queued payload, or one retry."""
         now = self._monotonic()
         if self._next_beat is not None and now >= self._next_beat:
             self._next_beat = now + self.heartbeat_sec
@@ -191,8 +210,53 @@ class PresencePush:
         try:
             item = self.queue.get_nowait()
         except queue.Empty:
+            self._tick_retry(now)
             return
-        self._send(item)
+        with self._lock:
+            self._retry = None
+            self._retry_gen += 1
+            gen = self._retry_gen
+        is_edge = item.get("reason") in EDGE_REASONS
+        max_attempts = self.edge_attempts if is_edge else 1
+        if self._attempt(item, 1, max_attempts):
+            return
+        if is_edge and max_attempts > 1 and self._enabled():
+            with self._lock:
+                if self._retry_gen == gen:
+                    self._retry = {"payload": item, "attempt": 1,
+                                   "next_at": now + self.retry_delay,
+                                   "gen": gen}
+
+    def _tick_retry(self, now):
+        """Fire a pending edge retry when due, ignoring stale generations."""
+        with self._lock:
+            slot = self._retry
+            if slot is None:
+                return
+            if not self._enabled():
+                self._retry = None
+                self._retry_gen += 1
+                return
+            if slot["payload"].get("state") != self._last_state:
+                self._retry = None
+                self._retry_gen += 1
+                log.info("presence push retry dropped (state moved)")
+                return
+            if now < slot["next_at"]:
+                return
+            payload = slot["payload"]
+            attempt = slot["attempt"] + 1
+            gen = slot["gen"]
+            self._retry = None
+        max_attempts = self.edge_attempts
+        if self._attempt(payload, attempt, max_attempts):
+            return
+        if attempt < max_attempts and self._enabled():
+            with self._lock:
+                if self._retry_gen == gen and self._retry is None:
+                    self._retry = {"payload": payload, "attempt": attempt,
+                                   "next_at": now + self.retry_delay,
+                                   "gen": gen}
 
     def _run(self):
         while not self._stop.is_set():
@@ -219,10 +283,17 @@ class PresencePush:
             self._thread.join(1.0)
 
     def drain(self):
-        """Synchronous flush for tests."""
+        """Synchronous retry-clearing flush for tests; no sleep."""
+        with self._lock:
+            self._retry = None
+            self._retry_gen += 1
         while True:
             try:
                 item = self.queue.get_nowait()
             except queue.Empty:
                 return
-            self._send(item)
+            max_attempts = self.edge_attempts \
+                if item.get("reason") in EDGE_REASONS else 1
+            for attempt in range(1, max_attempts + 1):
+                if self._attempt(item, attempt, max_attempts):
+                    break

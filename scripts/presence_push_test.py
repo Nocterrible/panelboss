@@ -1,8 +1,8 @@
-"""Opt-in presence push pins 1..15 (offline; no Tk, hardware, live app).
+"""Opt-in presence push pins 1..20 (offline; no Tk, hardware, live app).
 Scaffold idiom reused from scripts/unknown_state_test.py; pin 2 uses a
 loopback test fixture HTTP server only, never the app listening.
 """
-import datetime, http.server, json, logging, math, os, queue, sys
+import datetime, http.server, json, logging, math, os, queue, re, sys
 import tempfile, threading, time, types
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
@@ -29,8 +29,18 @@ class _Grab(logging.Handler):
     lines = []
     def emit(self, record): self.lines.append(record.getMessage())
 
+class _GrabRec(logging.Handler):
+    lines = []
+    def emit(self, record):
+        self.lines.append((record.levelname, record.getMessage()))
+
 def capture(fn, name="presence_push"):
     h = _Grab(); h.lines = []; lg = logging.getLogger(name); lg.addHandler(h)
+    try: fn(); return h.lines
+    finally: lg.removeHandler(h)
+
+def capture_rec(fn, name="presence_push"):
+    h = _GrabRec(); h.lines = []; lg = logging.getLogger(name); lg.addHandler(h)
     try: fn(); return h.lines
     finally: lg.removeHandler(h)
 
@@ -206,30 +216,41 @@ clock6[0] = 280.0; p6.tick()
 assert p6.queue.queue[-1]["reason"] == "heartbeat" and p6.queue.queue[-1]["score"] is None
 print("pin 6 heartbeat timing + score + pause liveness OK")
 
-# 7) refused connection: no escapes, one warning per episode
+# 7) refused connection: per-attempt warnings, fast tick, daemon stop
 def _boom(url, item, timeout): raise ConnectionRefusedError("refused")
 rec7 = []
 p7 = pp.PresencePush(armed_cfg(), poster=_boom, monotonic=lambda: 100.0, wall_clock=lambda: 1000.0)
 w7 = capture(lambda: (p7.emit("away", "camera"), p7.emit("present", "input"),
                       p7.heartbeat(), p7.drain()))
-assert len(w7) == 1 and "ConnectionRefusedError" in w7[0], w7
+assert len(w7) == 7, w7
+assert all("presence push failed" in l and "ConnectionRefusedError" in l for l in w7), w7
+assert sum(1 for l in w7 if "attempt=1/3" in l) == 2, w7
+assert sum(1 for l in w7 if "attempt=2/3" in l) == 2, w7
+assert sum(1 for l in w7 if "attempt=3/3" in l) == 2, w7
+assert sum(1 for l in w7 if "attempt=1/1" in l) == 1, w7
+assert all(" (dropped)" in l for l in w7 if "attempt=3/3" in l), w7
 t0 = time.perf_counter(); p7.tick(); assert time.perf_counter() - t0 < 0.2
 p7.poster = lambda u, i, t: 200; p7.emit("away", "camera"); p7.drain()
 p7.poster = _boom; p7.emit("present", "input")
-assert len(capture(p7.drain)) == 1
+w7b = capture(p7.drain)
+assert len(w7b) == 3 and all("presence push failed" in l for l in w7b), w7b
 p7.poster = _boom; p7.heartbeat_sec = 0.05; p7._next_beat = 0.0
 p7.start(); time.sleep(0.2); p7.stop(); assert not p7._thread.is_alive()
-print("pin 7 refused connection + single warning episode OK")
+print("pin 7 refused connection + per-attempt warnings OK")
 
-# 8) non-200 failure + 200 success + timeout 1.8
+# 8) non-200 retries + 200 success + timeout 1.8
 rec8 = []
 p8 = pp.PresencePush(armed_cfg(), poster=lambda u, i, t: (rec8.append((u, i, t)) or 500))
 p8.emit("away", "camera"); w8 = capture(p8.drain)
-assert len(w8) == 1 and "500" in w8[0]
+assert len(rec8) == 3 and len(w8) == 3, (rec8, w8)
+assert all("500" in l and "presence push failed" in l for l in w8), w8
+assert "attempt=1/3" in w8[0] and "attempt=2/3" in w8[1] and "attempt=3/3" in w8[2], w8
+assert " (dropped)" in w8[-1], w8[-1]
 p8.poster = lambda u, i, t: (rec8.append((u, i, t)) or 200)
-p8.emit("present", "input"); assert capture(p8.drain) == []
+p8.emit("present", "input"); w8b = capture(p8.drain)
+assert len(w8b) == 1 and "presence push sent" in w8b[0] and "attempt=1/3 result=200" in w8b[0], w8b
 assert 1.5 < rec8[-1][2] < 2.0
-print("pin 8 non-200 failure + 200 success + timeout OK")
+print("pin 8 non-200 retries + 200 success + timeout OK")
 
 # 9) bounded queue drop-oldest and one warning per full episode
 wall9 = [999.0]; rec9, cb9 = recorder()
@@ -368,4 +389,142 @@ c15["presence_push"]["enabled"] = False
 p15.emit("present", "input"); p15.heartbeat(); p15.drain()
 assert len(rec15) == 1 and p15.queue.empty()
 print("pin 15 live enable/disable of shared cfg OK")
+
+# 16) edge retry succeeds on attempt 2/3 with same payload object and ts
+rec16, clock16 = [], [100.0]
+def _poster16(url, item, timeout):
+    rec16.append((url, item, timeout))
+    return 200 if len(rec16) == 2 else 500
+p16 = pp.PresencePush(armed_cfg(), poster=_poster16,
+                      monotonic=lambda: clock16[0], wall_clock=lambda: 1000.0)
+w16 = capture_rec(lambda: p16.emit("present", "camera", 0.9))
+assert w16 == [] and rec16 == []
+w16 = capture_rec(p16.tick)
+assert len(rec16) == 1 and p16._retry is not None
+assert p16._retry["attempt"] == 1 and abs(p16._retry["next_at"] - 100.3) < 1e-9
+assert w16[0][0] == "WARNING" and "attempt=1/3" in w16[0][1], w16
+clock16[0] = 100.2; w16 += capture_rec(p16.tick)
+assert len(rec16) == 1
+clock16[0] = 100.3; w16 += capture_rec(p16.tick)
+assert len(rec16) == 2 and p16._retry is None
+assert rec16[0][1] is rec16[1][1], "retry used a different payload object"
+assert rec16[0][1] == rec16[1][1] and rec16[0][1]["ts"] == rec16[1][1]["ts"]
+assert sum(1 for lvl, msg in w16
+           if lvl == "WARNING" and "attempt=1/3" in msg) == 1, w16
+assert sum(1 for lvl, msg in w16
+           if lvl == "INFO" and "presence push sent" in msg
+           and "attempt=2/3" in msg) == 1, w16
+print("pin 16 edge retry succeeds on attempt 2/3 OK")
+
+# 17) edge dropped after 3 attempts, no further retries
+rec17, clock17 = [], [100.0]
+def _fail17(url, item, timeout):
+    rec17.append((url, item, timeout)); return 500
+p17 = pp.PresencePush(armed_cfg(), poster=_fail17,
+                      monotonic=lambda: clock17[0], wall_clock=lambda: 1000.0)
+w17 = capture_rec(lambda: p17.emit("away", "camera"))
+w17 += capture_rec(p17.tick)
+clock17[0] = 100.3; w17 += capture_rec(p17.tick)
+clock17[0] = 100.6; w17 += capture_rec(p17.tick)
+assert len(rec17) == 3 and p17._retry is None, rec17
+assert len(w17) == 3 and all(lvl == "WARNING" for lvl, _ in w17), w17
+assert "attempt=3/3" in w17[-1][1] and " (dropped)" in w17[-1][1], w17[-1]
+assert " (retrying)" in w17[0][1] and " (retrying)" in w17[1][1], w17
+clock17[0] = 102.6; w17 += capture_rec(p17.tick)
+clock17[0] = 110.0; w17 += capture_rec(p17.tick)
+assert len(rec17) == 3 and len(w17) == 3, (rec17, w17)
+print("pin 17 edge dropped after 3 attempts OK")
+
+# 18) heartbeat/identity/startup stay single-attempt
+def _fail18(rec):
+    def _poster(url, item, timeout):
+        rec.append((url, item, timeout)); return 500
+    return _poster
+rec18a, clock18a = [], [100.0]
+p18a = pp.PresencePush(armed_cfg(), poster=_fail18(rec18a),
+                       monotonic=lambda: clock18a[0], wall_clock=lambda: 1000.0)
+w18a = capture_rec(lambda: p18a.emit("present", "identity", who=["wife"]))
+w18a += capture_rec(p18a.tick)
+clock18a[0] = 100.3; w18a += capture_rec(p18a.tick)
+clock18a[0] = 101.0; w18a += capture_rec(p18a.tick)
+assert len(rec18a) == 1 and p18a._retry is None, rec18a
+assert len(w18a) == 1 and "attempt=1/1" in w18a[0][1], w18a
+rec18b, clock18b = [], [100.0]
+p18b = pp.PresencePush(armed_cfg(), poster=_fail18(rec18b),
+                       monotonic=lambda: clock18b[0], wall_clock=lambda: 1000.0)
+w18b = capture_rec(lambda: p18b.emit("present", "startup"))
+w18b += capture_rec(p18b.tick)
+clock18b[0] = 100.3; w18b += capture_rec(p18b.tick)
+clock18b[0] = 101.0; w18b += capture_rec(p18b.tick)
+assert len(rec18b) == 1 and p18b._retry is None, rec18b
+assert len(w18b) == 1 and "attempt=1/1" in w18b[0][1], w18b
+rec18c, clock18c = [], [100.0]
+p18c = pp.PresencePush(armed_cfg(),
+                       poster=lambda u, i, t: (rec18c.append((u, i, t)) or 200),
+                       monotonic=lambda: clock18c[0], wall_clock=lambda: 1000.0)
+capture_rec(lambda: (p18c.emit("present", "startup"), p18c.drain()))
+rec18c.clear()
+p18c.poster = _fail18(rec18c)
+w18c = capture_rec(lambda: (p18c.heartbeat(), p18c.tick()))
+clock18c[0] = 100.3; w18c += capture_rec(p18c.tick)
+clock18c[0] = 101.0; w18c += capture_rec(p18c.tick)
+assert len(rec18c) == 1 and rec18c[0][1]["reason"] == "heartbeat", rec18c
+assert len(w18c) == 1 and "attempt=1/1" in w18c[0][1], w18c
+assert p18c._retry is None
+print("pin 18 single-attempt identity/startup/heartbeat OK")
+
+# 19) supersede pending retry / ordering preserved
+rec19, clock19 = [], [100.0]
+def _poster19(url, item, timeout):
+    rec19.append((url, item, timeout))
+    return 200 if len(rec19) == 2 else 500
+p19 = pp.PresencePush(armed_cfg(), poster=_poster19,
+                      monotonic=lambda: clock19[0], wall_clock=lambda: 1000.0)
+capture_rec(lambda: p19.emit("present", "camera"))
+capture_rec(p19.tick)
+assert len(rec19) == 1 and rec19[0][1]["state"] == "present" and p19._retry is not None
+capture_rec(lambda: p19.emit("away", "camera"))
+assert p19._retry is None
+clock19[0] = 100.1; w19 = capture_rec(p19.tick)
+assert len(rec19) == 2 and rec19[1][1]["state"] == "away", rec19
+assert "presence push sent" in w19[0][1] and "attempt=1/3" in w19[0][1], w19
+clock19[0] = 101.0; capture_rec(p19.tick)
+assert len(rec19) == 2 and p19._retry is None
+states19 = [x[1]["state"] for x in rec19]
+assert states19 == ["present", "away"], states19
+rec19b, clock19b = [], [100.0]
+p19b = pp.PresencePush(armed_cfg(), poster=_fail18(rec19b),
+                       monotonic=lambda: clock19b[0], wall_clock=lambda: 1000.0)
+capture_rec(lambda: (p19b.emit("present", "camera"), p19b.tick()))
+assert p19b._retry is not None
+capture_rec(p19b.heartbeat)
+assert p19b._retry is None
+print("pin 19 supersede + ordering OK")
+
+# 20) exact attempt log fields (levels split)
+rec20, clock20 = [], [100.0]
+p20 = pp.PresencePush(armed_cfg(),
+                      poster=lambda u, i, t: (rec20.append((u, i, t)) or 200),
+                      monotonic=lambda: clock20[0], wall_clock=lambda: 1000.0)
+w20s = capture_rec(lambda: (p20.emit("present", "camera"), p20.tick()))
+assert len(rec20) == 1 and len(w20s) == 1, (rec20, w20s)
+assert w20s[0][0] == "INFO"
+ts20 = rec20[0][1]["ts"]
+assert re.match(r"^presence push sent state=present reason=camera ts=.+ "
+                r"attempt=1/3 result=200 took_ms=\d+$", w20s[0][1]), w20s[0][1]
+assert ("ts=" + ts20) in w20s[0][1]
+p20.poster = _boom
+p20.emit("away", "input")
+w20f = capture_rec(p20.tick)
+assert len(w20f) == 1 and w20f[0][0] == "WARNING", w20f
+msg20f = w20f[0][1]
+assert ("presence push failed" in msg20f and "attempt=1/3" in msg20f
+        and "result=ConnectionRefusedError" in msg20f and "took_ms=" in msg20f
+        and ("ts=" + ts20) in msg20f), msg20f
+p20.poster = lambda u, i, t: 200
+w20h = capture_rec(lambda: (p20.heartbeat(), p20.tick()))
+assert len(w20h) == 1 and w20h[0][0] == "INFO", w20h
+assert "presence push sent state=away reason=heartbeat ts=" in w20h[0][1], w20h[0][1]
+assert "attempt=1/1 result=200 took_ms=" in w20h[0][1], w20h[0][1]
+print("pin 20 attempt log fields OK")
 print("ALL PRESENCE PUSH PINS GREEN")

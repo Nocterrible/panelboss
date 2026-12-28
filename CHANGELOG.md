@@ -13,6 +13,10 @@
   rotated out) and deletes the shot file. Unknown-shot saving is off
   by default, and the presence-push payload is unchanged.
 
+- A failed wake message is now retried for a moment (up to 3 tries, 300 ms
+  apart, same original timestamp) instead of waiting for the next heartbeat,
+  and every push attempt is logged.
+
 ## 0.4.1 (in development)
 
 - Named-face presence identity for LighterLeaf lighting cues: default-off
