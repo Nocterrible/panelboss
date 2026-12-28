@@ -407,7 +407,7 @@ def _fail(where):
 
 
 def check():
-    global _done
+    global _done, _check_done
     import time as _clock
     _T0 = _clock.monotonic()
     print("[t] check start", flush=True)
@@ -1107,18 +1107,35 @@ def check():
             print("[teardown TclError tolerated: %s]" % str(why)[:60])
     except Exception:
         _fail("check")
+    finally:
+        # _backdrop.update() inside _show_tab pumps due after() callbacks
+        # re-entrantly, so arm after_install ONLY once check() has fully
+        # returned (past the click that posts ("power_assistant", True)),
+        # and never let the 15 s event-wait destroy the app mid-check.
+        _check_done = True
+        try:
+            app.after(100, after_install)
+        except tk.TclError:
+            pass
 
 
 _PA_EVS, _PA_AWAIT = [], {"n": 0}
+_check_done = False
 
 
 def after_install():
+    # Guard: a nested after() pump can invoke this early; re-arm until
+    # check() has finished, so its finally cannot destroy app mid-probe.
+    if not _check_done:
+        app.after(100, after_install)
+        return
     # Oct-16 workerization: the capture verb walks the desk on a
     # WORKER, so check's tail (where the power-assistant click posts
-    # its event) can land AFTER this timer's +1800 ms birthright -
-    # re-entrancy that the synchronous era never had. Wait for the
-    # event instead of assuming the pump ordering: every hop drains
-    # what exists (events accumulate, none may be lost to a discard),
+    # its event) can land AFTER the originally blind +1800 ms timer -
+    # re-entrancy that the synchronous era never had. Now armed after
+    # check() completes (nested-pump-proof); wait for the event instead
+    # of assuming the pump ordering: every hop drains what exists
+    # (events accumulate, none may be lost to a discard),
     # the 5 s bound keeps a real loss loud.
     while not fm.events.empty():
         _PA_EVS.append(fm.events.get())
@@ -1192,7 +1209,7 @@ def _hard_kill():
 threading.Thread(target=_hard_kill, daemon=True).start()
 
 app.after(600, check)
-app.after(1800, after_install)
+# after_install is armed in check()'s finally (after check completes)
 # the watchdog only turns a hang into a loud failure; the profiles
 # editor re-renders scrollable panes per click, so the walk needs
 # real headroom - a probe timeout is a harness lie, not a bug
