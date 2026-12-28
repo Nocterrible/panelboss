@@ -272,8 +272,7 @@ class _IdentityMixin:
             self._post_identity_result("shot_delete", False, "gone")
 
     def _identity_remove(self, name):
-        from .. import identity as identity_module
-        nm = identity_module.clean_name(name)
+        nm = name if isinstance(name, str) else ""
         if not nm:
             self._post_identity_result("remove", False, "gone", name="")
             return

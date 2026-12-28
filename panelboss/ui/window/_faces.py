@@ -208,7 +208,7 @@ class FacesDialog(ctk.CTkToplevel):
                 command=lambda i=sid: self._post(
                     ("identity_shot_delete", i)), **self._btn_kw)
             self._shot_delete_btns[sid].pack(side="right")
-            values = list(names) if names else [_facesdata.CHOOSE_PERSON]
+            values = [_facesdata.CHOOSE_PERSON] + [n for n, _ in names]
             combo = SkewCombo(bottom, values=values, width=130,
                               **skin.menu_style())
             combo.set(values[0])

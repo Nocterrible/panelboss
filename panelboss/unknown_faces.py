@@ -90,6 +90,20 @@ class UnknownShots:
         return {"id": row["id"], "ts": row["ts"], "file": row["file"],
                 "embed": row["embed"].copy()}
 
+    def _max_file_id(self):
+        """Highest numeric u_<n>.jpg id on disk, or 0 (orphan-safe seed)."""
+        try:
+            best = 0
+            for fn in os.listdir(self.root):
+                if not (fn.startswith("u_") and fn.endswith(".jpg")):
+                    continue
+                mid = fn[2:-4]
+                if mid.isdigit():
+                    best = max(best, int(mid))
+            return best
+        except (OSError, ValueError):
+            return 0
+
     def _load(self):
         path = self._index()
         try:
@@ -116,11 +130,11 @@ class UnknownShots:
                               "embed": emb.copy()})
             next_id = int(doc.get("next_id", 1))
             self._shots = shots
-            self._next_id = max(1, next_id)
+            self._next_id = max(1, next_id, self._max_file_id() + 1)
         except Exception as exc:
             log.warning("unknown_faces: could not load index %s: %s", path, exc)
             self._shots = []
-            self._next_id = 1
+            self._next_id = max(1, self._max_file_id() + 1)
 
     def _save(self):
         os.makedirs(self.root, exist_ok=True)

@@ -206,6 +206,35 @@ def pin3():
     print("pin 3 UnknownShots disk add/dedupe/prune/remove/corrupt index OK")
 
 
+def pin3_orphan():
+    d = unknown_faces.UnknownShots(os.path.join(temp_dir(), "unknown"))
+    os.makedirs(d.root, exist_ok=True)
+    orphan = os.path.join(d.root, "u_1.jpg")
+    with open(orphan, "wb") as fh: fh.write(b"ORIGINAL")
+    with open(os.path.join(d.root, "index.json"), "w", encoding="utf8") as fh:
+        fh.write("{not json")
+    warns = []
+
+    class _Grab(logging.Handler):
+        def emit(self, rec): warns.append(rec.getMessage())
+
+    lg = logging.getLogger("unknown_faces"); gh = _Grab(); lg.addHandler(gh)
+    try: shots = unknown_faces.UnknownShots(d.root)
+    finally: lg.removeHandler(gh)
+    assert any("could not load index" in w for w in warns), warns
+    assert len(shots) == 0 and shots.snapshot() == []
+    assert open(orphan, "rb").read() == b"ORIGINAL"
+    added = shots.add(FRAME, ROW, unit(1), 0.363)
+    assert added is not None and added["id"] == "u_2", added
+    assert open(orphan, "rb").read() == b"ORIGINAL"
+    assert os.path.isfile(os.path.join(d.root, added["file"]))
+    with open(os.path.join(d.root, "index.json"), encoding="utf8") as fh:
+        doc = json.load(fh)
+    assert doc["version"] == 1 and doc["next_id"] == 3
+    assert [r["id"] for r in doc["shots"]] == ["u_2"]
+    print("pin 3b orphan-safe corrupt index id seeding OK")
+
+
 def pin4():
     d_off = temp_dir(); db = os.path.join(temp_dir(), "id.npz")
     store = identity_module.IdentityStore(db)
@@ -635,8 +664,15 @@ def pin7():
         print("pin 7c main toggle + enroll + unknown toggle verbs OK")
 
         fm.identity = fake_ui; refresh(); assert dlg._shot_ids == [sid]
-        combo = dlg._shot_combos[sid]; combo.set("choose person"); dlg._shot_assign(sid, combo)
+        combo = dlg._shot_combos[sid]
+        vals = list(combo.cget("values"))
+        assert vals == [_facesdata.CHOOSE_PERSON, "bob", "wife"], vals
+        assert all(isinstance(v, str) and "(" not in v and "," not in v
+                   for v in vals), vals
+        assert combo.get() == _facesdata.CHOOSE_PERSON
+        dlg._shot_assign(sid, combo)
         assert dlg.result_lbl.cget("text") == _facesdata.PICKS_NONE
+        assert fm.events.empty()
         combo.set("wife"); dlg._shot_assign(sid, combo)
         assert fm.events.get_nowait() == ("identity_shot_assign", {"id": sid, "name": "wife"})
         entry = dlg._shot_entries[sid]; entry.delete(0, "end"); entry.insert(0, "carol")
@@ -660,12 +696,55 @@ def pin7():
         except Exception: pass
 
 
+def pin9_cli_raw_remove():
+    from panelboss import cli
+    removed = []
+    real_fi = identity_module.FaceIdentity
+    real_logdir = config.LOG_DIR
+    real_wcfg = config.write_config
+    real_migrate = config.migrate_once
+    try:
+        config.LOG_DIR = temp_dir()
+        config.write_config = lambda c, path=None: None
+        config.migrate_once = lambda *a, **kw: None
+        identity_module.FaceIdentity = lambda *a, **kw: type(
+            "R", (), {"names": lambda self: [],
+                      "remove": lambda self, n: removed.append(n) or True})()
+        assert cli.main(["identity", "--name", "__legacy", "--remove"]) == 0
+        assert removed == ["__legacy"], removed
+        assert cli.main(["identity", "--name", "   "]) == 1
+        assert removed == ["__legacy"], removed
+    finally:
+        identity_module.FaceIdentity = real_fi
+        config.LOG_DIR = real_logdir
+        config.write_config = real_wcfg
+        config.migrate_once = real_migrate
+    print("pin 9 CLI raw --remove + blank-name enroll guard OK")
+
+
+def pin10_state_raw_remove():
+    WRITES = []; patch_state_world(WRITES)
+    try:
+        m, _ = make_mon()
+        d = temp_dir()
+        store = identity_module.IdentityStore(os.path.join(d, "raw.npz"))
+        assert store.enroll("__legacy", unit(0))["name"] == "__legacy"
+        m.identity = store; m.cfg["identity"]["enabled"] = True
+        m._identity_remove("__legacy")
+        r = m._identity_result
+        assert (r["kind"], r["ok"], r["reason"], r["name"]) == (
+            "remove", True, "removed", "__legacy"), r
+        assert "__legacy" not in store.names()
+    finally: unpatch_state_world()
+    print("pin 10 legacy dirty gallery key raw remove OK")
+
+
 def main():
-    pin1(); pin2(); pin3(); pin4()
+    pin1(); pin2(); pin3(); pin3_orphan(); pin4()
     patch_state_world([])
     try: pin5_toggle(); pin5_enroll(); pin5_shots(); pin5_vote()
     finally: unpatch_state_world()
-    pin6(); pin8(); pin7()
+    pin6(); pin8(); pin9_cli_raw_remove(); pin10_state_raw_remove(); pin7()
     print("ALL FACES UI PINS GREEN", flush=True)
     os._exit(0)                       # Tk/cv2 non-daemon threads must not hold rc=3
 
