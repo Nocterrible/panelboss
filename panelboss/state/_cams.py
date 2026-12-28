@@ -273,7 +273,9 @@ class _CamsMixin:
             present = present and self.faces.known(frame)
         if present and getattr(self, "identity", None) is not None:
             try:
-                self._identity_who = self.identity.identify(frame)
+                observe = getattr(self.identity, "observe", None)
+                self._identity_who = (observe(frame) if observe is not None
+                                      else self.identity.identify(frame))
             except Exception:
                 log.exception("identity: identify failed; keeping last who")
         self.framebox.put(frame, boxes, scores)        # the debug view sees

@@ -605,17 +605,7 @@ def _warm_monitor(cfg, monitor):
         if cfg["faces"]["enabled"]:
             from . import faces as faces_module
             monitor.faces = faces_module.FaceGate()
-        if (cfg.get("identity") or {}).get("enabled"):
-            try:
-                from . import identity as identity_module
-                monitor.identity = identity_module.FaceIdentity(
-                    cfg["identity"])
-                log.info("warm: identity ready (%d enrolled)",
-                         len(monitor.identity.names()))
-            except Exception as exc:
-                log.warning("identity enabled but unavailable (%s); "
-                            "who stays []", exc)
-                monitor.identity = None
+        monitor._identity_build_boot()
         log.info("warm: detector ready in %.1f s; the monitor starts "
                  "pumping", time.monotonic() - t0)
     except Exception as exc:
@@ -829,14 +819,22 @@ def _identity(cfg, name, remove=False):
         if not name:
             _done("identity: --remove needs --name", "error")
             return 1
+        clean = identity_module.clean_name(name)
+        if not clean:
+            _done("identity: --name needs a non-empty name", "error")
+            return 1
         try:
-            rec.remove(name)
+            rec.remove(clean)
         except Exception as exc:
             _done("identity: remove failed: %s" % exc, "error")
             return 1
-        _done("identity: removed %r" % name)
+        _done("identity: removed %r" % clean)
         return 0
     if name:
+        clean = identity_module.clean_name(name)
+        if not clean:
+            _done("identity: --name needs a non-empty name", "error")
+            return 1
         from . import camera
         cam = camera.open_camera(cfg["camera"])
         try:
@@ -849,14 +847,15 @@ def _identity(cfg, name, remove=False):
                   "error")
             return 1
         try:
-            rec.enroll_from_frame(frame, name)
+            result = rec.enroll_from_frame(frame, clean)
         except Exception as exc:
             _done("identity: enroll failed: %s" % exc, "error")
             return 1
-        _done("identity: enrolled %r" % name)
+        _done("identity: enrolled %r (%d faces)" % (clean, result["count"]))
         return 0
     names = rec.names()
-    _done(", ".join(names) if names else "no enrolled identities")
+    entries = ["%s (%d)" % (n, rec.count(n)) for n in names]
+    _done(", ".join(entries) if entries else "no enrolled identities")
     return 0
 
 

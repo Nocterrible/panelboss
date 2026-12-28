@@ -509,8 +509,14 @@ class _EventsMixin:
                 self._rebuild_detector()        # motion never loads a model;
                                                 # person opens the session now
                 log.info("detection mode switched to %s", value)
+            elif action in ("identity_enabled", "identity_built", "identity_enroll",
+                            "identity_shot_assign", "identity_shot_delete",
+                            "identity_remove"):
+                self._identity_event(action, value)
             else:
                 log.warning("unknown ui event %r (dropped)", event)
+        if getattr(self, "_identity_pending", None) is not None:
+            self._identity_pending_tick()
 
     def _auto_profiles(self):
         """The auto arm's one ask (the desk-reappears hook, Oct 28):

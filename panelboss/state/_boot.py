@@ -51,6 +51,19 @@ class _BootMixin:
         self.faces = faces
         self.identity = None
         self._identity_who = []   # enrolled names matched on the last positive frame
+        self._identity_error = ""
+        self._identity_building = False
+        self._identity_gen = 0
+        self._identity_pending = None
+        self._identity_result = {"seq": 0, "kind": "", "ok": False, "reason": "",
+                                 "name": "", "count": 0, "detail": ""}
+        try:
+            from .. import unknown_faces
+            self.identity_shots = unknown_faces.UnknownShots()
+        except Exception:
+            log.exception("unknown_faces store unavailable; unknown shots disabled")
+            from ._identity import _NullShots
+            self.identity_shots = _NullShots()
         self.ui_events = ui_events           # the settings window listens
         self.events = queue.Queue()          # tray commands land here
         self.framebox = FrameBox()           # the debug view reads this

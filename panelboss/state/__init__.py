@@ -46,10 +46,12 @@ import time
 
 from .. import display
 
-from . import (_away, _boot, _cams, _events, _hdrwatch, _phase,
+from . import (_away, _boot, _cams, _events, _hdrwatch, _identity, _phase,
                _policy, _power, _preview)
 
 from ._boot import _BootMixin
+
+from ._identity import _IdentityMixin
 
 from ._away import _AwayMixin
 
@@ -75,7 +77,7 @@ log = logging.getLogger("state")
 # plus the re-export roster every caller and test-patch site leans on.)
 class PresenceMonitor(_BootMixin, _PhaseMixin, _PowerMixin,
                       _AwayMixin, _PolicyMixin, _CamsMixin, _HdrWatchMixin,
-                      _PreviewMixin, _EventsMixin):
+                      _IdentityMixin, _PreviewMixin, _EventsMixin):
     pass
 
 
@@ -87,6 +89,7 @@ __all__ = [
     "_CamsMixin",
     "_EventsMixin",
     "_HdrWatchMixin",
+    "_IdentityMixin",
     "_PhaseMixin",
     "_PolicyMixin",
     "_PowerMixin",
@@ -96,6 +99,7 @@ __all__ = [
     "_cams",
     "_events",
     "_hdrwatch",
+    "_identity",
     "_phase",
     "_policy",
     "_power",
@@ -110,7 +114,7 @@ __all__ = [
 ]
 
 _FANOUT = (_boot, _phase, _power, _away, _policy, _cams, _hdrwatch,
-           _preview, _events)
+           _identity, _preview, _events)
 
 
 class _StatePackage(type(sys.modules[__name__])):
