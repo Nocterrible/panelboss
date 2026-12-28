@@ -54,7 +54,12 @@ def unit(tag):
 stock = config.DEFAULTS["identity"]
 c1 = config.get_config(dir=tempfile.mkdtemp(prefix="panelboss_pi_"),
                        verbose=False)
-assert c1["identity"] == {"enabled": False, "threshold": 0.363, "margin": 0.05}
+assert c1["identity"] == {"enabled": False, "threshold": 0.363, "margin": 0.05, "save_unknown": False}
+assert all(config.normalize_identity({"save_unknown": s})["save_unknown"] is True
+           for s in ("1", "true", "yes", "on", " TRUE "))
+assert all(config.normalize_identity({"save_unknown": s})["save_unknown"] is False
+           for s in (0, 1, "no", "false", None, []))
+assert config.normalize_identity({})["save_unknown"] is False
 assert all(config.normalize_identity({"enabled": s})["enabled"] is True
            for s in ("1", "true", "yes", "on", " TRUE "))
 assert all(config.normalize_identity({"enabled": s})["enabled"] is False
@@ -108,12 +113,13 @@ s3 = identity_module.IdentityStore(db3)
 s3.enroll("wife", a); s3.enroll("friend", b)
 s3b = identity_module.IdentityStore(db3)
 assert s3b.names() == ["friend", "wife"]
-assert np.array_equal(s3b.stored["wife"], a)
-assert np.array_equal(s3b.stored["friend"], b)
+assert np.array_equal(s3b.stored["wife"].reshape(-1), a)
+assert np.array_equal(s3b.stored["friend"].reshape(-1), b)
 with np.load(db3, allow_pickle=True) as loaded:
-    assert sorted(loaded.files) == ["friend", "wife"]
-    assert all(loaded[k].shape == (128,) and loaded[k].dtype == np.float32
-               for k in loaded.files)
+    assert sorted(loaded.files) == ["__version__", "friend", "wife"]
+    assert int(loaded["__version__"]) == identity_module.STORE_VERSION == 2
+    assert loaded["wife"].shape == (1, 128) and loaded["wife"].dtype == np.float32
+    assert loaded["friend"].shape == (1, 128) and loaded["friend"].dtype == np.float32
 s3b.remove("friend")
 assert identity_module.IdentityStore(db3).names() == ["wife"]
 _orig_savez = np.savez

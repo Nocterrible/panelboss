@@ -1,5 +1,18 @@
 # PanelBoss changelog
 
+## 0.4.2 (in development)
+
+- The Detection tab now has a faces flyout behind the button "faces
+  (who is here)": turn face recognition on or off live without a
+  restart, enrol a name from the camera, see who is enrolled with
+  template counts, and remove people. Behind its own off-by-default
+  switch, PanelBoss can keep screenshots of unrecognised faces (the
+  newest 20, in the app-data unknown folder) and assign one to an
+  existing person or enrol it as someone new. Assigning or enrolling
+  a shot adds another template to that person (up to 5, oldest
+  rotated out) and deletes the shot file. Unknown-shot saving is off
+  by default, and the presence-push payload is unchanged.
+
 ## 0.4.1 (in development)
 
 - Named-face presence identity for LighterLeaf lighting cues: default-off
