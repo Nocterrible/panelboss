@@ -1,5 +1,17 @@
 # PanelBoss changelog
 
+## 0.4.4 (in development)
+
+- Face recognition is pickier now: it ignores tiny or blurred faces
+  instead of counting them as strangers, so the same person is no longer
+  saved again and again as an unknown. The faces you assign make a bigger
+  gallery - up to 20 clear looks per person, the least clear replaced
+  first and near-duplicates skipped. Enrolling from the camera waits for
+  a clear frame instead of taking whatever the first frame shows, and
+  assigning a blurry or tiny screenshot is refused with a message. If
+  you already have a person whose faces were trained from those junk
+  shots, remove them and enrol again from the camera.
+
 ## 0.4.3 (in development)
 
 - The lights react on the same beat the screens start waking: the wake
