@@ -118,29 +118,44 @@ def pin1():
 def pin2():
     d = temp_dir(); db = os.path.join(d, "multi.npz")
     s = identity_module.IdentityStore(db)
-    assert identity_module.MAX_TEMPLATES_PER_NAME == 5
-    vecs = [unit(i) for i in range(6)]
-    r0 = s.enroll("wife", vecs[0])
+    assert identity_module.MAX_TEMPLATES_PER_NAME == 20
+    assert identity_module.STORE_VERSION == 3
+    vecs = [unit(i) for i in range(22)]
+    r0 = s.enroll("wife", vecs[0], quality=0.5)
     assert (r0["name"], r0["reason"], r0["count"]) == ("wife", "enrolled", 1)
-    for i in range(1, 5):
-        r = s.enroll("wife", vecs[i])
+    for i in range(1, 20):
+        r = s.enroll("wife", vecs[i], quality=0.1)
         assert (r["name"], r["reason"], r["count"]) == ("wife", "added", i + 1)
-    assert (s.enroll("wife", vecs[5])["reason"], s.count("wife")) == ("added_rotated", 5)
+    assert s.count("wife") == 20
+    r = s.enroll("wife", vecs[20], quality=0.9)              # cap 20: worst replaced
+    assert (r["reason"], r["count"]) == ("replaced_worst", 20)
+    assert not any(np.array_equal(row, vecs[1]) for row in s.stored["wife"])
+    assert any(np.array_equal(row, vecs[20]) for row in s.stored["wife"])
+    r = s.enroll("wife", vecs[21], quality=0.05)             # <= worst: refused
+    assert (r["reason"], r["count"]) == ("rejected_low", 20)
+    dup = cos_vec(0.95)
+    r = s.enroll("wife", dup, quality=0.8)                   # clears vecs[0] (q 0.5)
+    assert (r["reason"], r["count"]) == ("replaced_duplicate", 20)
+    assert any(np.array_equal(row, dup) for row in s.stored["wife"])
+    r = s.enroll("wife", dup, quality=0.4)                   # duplicate, q lower
+    assert (r["reason"], r["count"]) == ("duplicate", 20)
     with np.load(db, allow_pickle=True) as loaded:
-        assert sorted(loaded.files) == ["__version__", "wife"]
-        assert int(loaded["__version__"]) == identity_module.STORE_VERSION == 2
+        assert sorted(loaded.files) == ["__q__wife", "__version__", "wife"]
+        assert int(loaded["__version__"]) == identity_module.STORE_VERSION == 3
         assert loaded["__version__"].dtype == np.int32
-        assert loaded["wife"].shape == (5, 128) and loaded["wife"].dtype == np.float32
-        assert not np.array_equal(loaded["wife"][0], vecs[0])
-        assert np.array_equal(loaded["wife"][0], vecs[1])  # 2nd enrolled is row 0
-        assert np.array_equal(loaded["wife"][2], vecs[3])
+        assert loaded["__q__wife"].shape == (20,) and loaded["__q__wife"].dtype == np.float32
+        assert loaded["wife"].shape == (20, 128) and loaded["wife"].dtype == np.float32
     assert s.match(vecs[3], 0.363, 0.05) == "wife"        # template 3 matches
-    assert s.match(vecs[0], 0.363, 0.05) is None          # oldest rotated out
-    legacy = os.path.join(d, "legacy.npz"); np.savez(legacy, wife=unit(0))
-    sl = identity_module.IdentityStore(legacy)
-    assert sl.names() == ["wife"] and sl.count("wife") == 1
-    assert sl.stored["wife"].shape == (1, 128)
-    assert np.array_equal(sl.stored["wife"], unit(0).reshape(1, 128))
+    assert s.match(vecs[1], 0.363, 0.05) is None          # worst rotated out
+    for label, extra in (("legacy", {}),
+                         ("legacy2", {"__version__": np.array(2, np.int32)})):
+        lp = os.path.join(d, label + ".npz"); np.savez(lp, wife=unit(0), **extra)
+        sl = identity_module.IdentityStore(lp)
+        assert sl.names() == ["wife"] and sl.count("wife") == 1
+        assert sl.stored["wife"].shape == (1, 128)
+        assert np.array_equal(sl.stored["wife"], unit(0).reshape(1, 128))
+        assert sl.quality["wife"].shape == (1,) and sl.quality["wife"].dtype == np.float32
+        assert float(sl.quality["wife"][0]) == 0.0
     sm = identity_module.IdentityStore(os.path.join(d, "margin.npz"))
     sm.enroll("alice", cos_vec(0.50)); sm.enroll("alice", cos_vec(0.46))
     sm.enroll("bob", cos_vec(0.40))
@@ -155,7 +170,7 @@ def pin2():
     assert s.match(np.zeros((0, 128), np.float32), 0.363, 0.05) is None
     try: s.enroll("bad", np.zeros(128, np.float32)); raise AssertionError("no ValueError")
     except ValueError: pass
-    print("pin 2 multi-template v2 store + legacy + FIFO + margin + fail-closed OK")
+    print("pin 2 multi-template v3 store + legacy + quality eviction + dedupe + margin + fail-closed OK")
 
 
 def pin3():
@@ -243,6 +258,8 @@ def pin4():
     fi.store = store; fi.shots = unknown_faces.UnknownShots(d_off)
     fi.detect_faces = lambda frame: np.array([ROW], np.float32)
     fi.embed_face = lambda frame, row: unit(0)
+    fi.assess_face = lambda frame, row: {"ok": True, "min_side": 100.0,
+                                         "sharpness": 0.05, "quality": 0.05}
     assert fi.observe(FRAME) == []
     assert list(os.walk(d_off)) == [(d_off, [], [])], "saved shots while off"
     store.enroll("friend", unit(1)); fi.cfg["save_unknown"] = True
@@ -260,7 +277,18 @@ def pin4():
     fi.embed_face = lambda frame, row: unit(int(row[14]))
     assert fi.observe(FRAME) == ["friend", "wife"]
     assert len(fi.shots.snapshot()) == 1, "new shot on matched row"
-    print("pin 4 FaceIdentity.observe gating + matched/unmatched/sorted names OK")
+    before = fi.shots.snapshot()[0]
+    before_ts, before_embed = before["ts"], before["embed"].copy()
+    fi.assess_face = lambda frame, row: {"ok": False, "min_side": 20.0,
+                                         "sharpness": 0.01, "quality": 0.001}
+    fi.detect_faces = lambda frame: np.array([
+        np.array([2, 2, 30, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], np.float32)], np.float32)
+    assert fi.observe(FRAME) == []
+    after = fi.shots.snapshot()
+    assert len(after) == 1 and after[0]["ts"] == before_ts
+    assert np.array_equal(after[0]["embed"], before_embed)   # no dedupe update
+    assert fi.identify(FRAME) == []
+    print("pin 4 FaceIdentity.observe gating + matched/unmatched/sorted names + below-gate OK")
 
 
 def _wait_built(m):
@@ -316,6 +344,8 @@ def pin5_enroll():
         seen = []
         fi.detect_faces = lambda frame: (seen.append(frame), np.array([ROW], np.float32))[1]
         fi.embed_face = lambda frame, row: unit(len(seen) - 1)
+        fi.assess_face = lambda frame, row: {"ok": True, "min_side": 100.0,
+                                             "sharpness": 0.05, "quality": 0.05}
         m.identity = fi; m.cfg["identity"]["enabled"] = True
         for i in range(6):
             m.framebox.clear()
@@ -323,9 +353,9 @@ def pin5_enroll():
             assert m._identity_pending is not None and m._identity_pending["name"] == "Wife"
             m.framebox.put(FRAME, [], []); m._identity_pending_tick()
             r = m._identity_result
-            want = "enrolled" if i == 0 else ("added_rotated" if i == 5 else "added")
+            want = "enrolled" if i == 0 else "added"
             assert (r["kind"], r["ok"], r["reason"], r["name"], r["count"]) == (
-                "enroll", True, want, "Wife", min(i + 1, 5)), r
+                "enroll", True, want, "Wife", min(i + 1, 20)), r
             assert m._identity_pending is None
         assert seen and seen[0] is not None
         real_detect = fi.detect_faces
@@ -333,8 +363,24 @@ def pin5_enroll():
             RuntimeError("no face found; face the camera and try again"))
         m.framebox.clear()
         m.events.put(("identity_enroll", "Wife")); m._drain_tray()
+        seq = m._identity_result["seq"]
         m.framebox.put(FRAME, [], []); m._identity_pending_tick()
-        assert (m._identity_result["ok"], m._identity_result["reason"]) == (False, "no_face")
+        assert m._identity_pending is not None and m._identity_result["seq"] == seq
+        fi.detect_faces = real_detect; time.sleep(0.05)
+        m.framebox.put(FRAME, [], []); m._identity_pending_tick()
+        r = m._identity_result
+        assert (r["ok"], r["reason"], r["count"], m._identity_pending) == (
+            True, "added", 7, None), r
+        fi.detect_faces = lambda frame: (_ for _ in ()).throw(
+            RuntimeError("the face is too small or blurred - move closer, hold still and face the camera, then try again"))
+        m.framebox.clear()
+        m.events.put(("identity_enroll", "Wife")); m._drain_tray()
+        m.framebox.put(FRAME, [], []); m._identity_pending_tick()
+        assert m._identity_pending is not None
+        m._identity_pending["deadline"] = time.monotonic() - 1.0
+        m._identity_pending_tick()
+        assert (m._identity_result["ok"], m._identity_result["reason"],
+                m._identity_pending) == (False, "low_quality", None)
         fi.detect_faces = real_detect; m.framebox.clear()
         m.events.put(("identity_enroll", "Wife")); m._drain_tray()
         seq = m._identity_result["seq"]
@@ -361,7 +407,7 @@ def pin5_enroll():
         assert (m._identity_result["reason"], m._identity_result["detail"]) == (
             "unavailable", "broken store")
     finally: unpatch_state_world()
-    print("pin 5b enroll pending FPS/FIFO/no_face/no_frame/switch guards OK")
+    print("pin 5b enroll pending FPS/quality-wait/no_face/no_frame/switch guards OK")
 
 
 def pin5_shots():
@@ -374,6 +420,8 @@ def pin5_shots():
         fi = identity_module.FaceIdentity.__new__(identity_module.FaceIdentity)
         fi.threshold, fi.margin, fi.cfg = 0.363, 0.05, {"save_unknown": False}
         fi.store, fi.shots = store, shots; m.identity = fi
+        fi.assess_shot = lambda path: {"ok": True, "min_side": 100.0,
+                                       "sharpness": 0.05, "quality": 0.05}
         m.cfg["identity"]["enabled"] = True
         s1 = shots.add(FRAME, ROW, unit(0), 0.363); assert s1 is not None; sid1 = s1["id"]
         m.events.put(("identity_shot_assign", {"id": sid1, "name": " wife "})); m._drain_tray()
@@ -386,6 +434,18 @@ def pin5_shots():
         r = m._identity_result
         assert (r["kind"], r["ok"], r["reason"], r["count"]) == ("shot", True, "added", 2), r
         assert shots.get(sid2) is None
+        fi.assess_shot = lambda path: {"ok": False, "min_side": 20.0,
+                                       "sharpness": 0.01, "quality": 0.001}
+        s_bad = shots.add(FRAME, ROW, unit(5), 0.363); assert s_bad is not None
+        bad_path = os.path.join(shots.root, s_bad["file"]); assert os.path.isfile(bad_path)
+        m.events.put(("identity_shot_assign", {"id": s_bad["id"], "name": "wife"})); m._drain_tray()
+        r = m._identity_result
+        assert (r["kind"], r["ok"], r["reason"], r["name"]) == (
+            "shot", False, "low_quality", "wife"), r
+        assert shots.get(s_bad["id"]) is not None and os.path.isfile(bad_path)
+        assert store.count("wife") == 2
+        fi.assess_shot = lambda path: {"ok": True, "min_side": 100.0,
+                                       "sharpness": 0.05, "quality": 0.05}
         for payload, reason in (({"id": "missing", "name": "wife"}, "gone"),
                                 ({"id": "x", "name": "  "}, "bad_name")):
             m.events.put(("identity_shot_assign", payload)); m._drain_tray()
@@ -491,14 +551,22 @@ def pin6():
         ("bad_name", "enter a name first (up to 40 characters)"),
         ("building", "face recognition is still starting - try again in a moment"),
         ("unavailable", "can't run: identity unavailable"),
+        ("low_quality", "the face is too small or blurred - move closer, hold still and face the camera, then try again"),
         ("gone", "that screenshot is no longer in the list"), ("error", "failed: "))
     for kind, pre in (("enroll", ""), ("shot", "from the screenshot ")):
         assert F.result_line({"kind": kind, "ok": True, "reason": "enrolled",
                               "name": "wife", "count": 1}) == "enrolled 'wife' %s(1 face(s))" % pre
         assert F.result_line({"kind": kind, "ok": True, "reason": "added",
                               "name": "wife", "count": 2}) == "added a face to 'wife' (2 faces)"
-        assert F.result_line({"kind": kind, "ok": True, "reason": "added_rotated",
-                              "name": "wife", "count": 5}) == "added a face to 'wife' (5 faces; oldest replaced)"
+        assert F.result_line({"kind": kind, "ok": True, "reason": "replaced_duplicate",
+                              "name": "wife", "count": 2}) == "refreshed a face for 'wife' (2 faces)"
+        assert F.result_line({"kind": kind, "ok": True, "reason": "duplicate",
+                              "name": "wife", "count": 2}) == "'wife' already has that face (2 faces)"
+        assert F.result_line({"kind": kind, "ok": True, "reason": "replaced_worst",
+                              "name": "wife", "count": 20}) == "added a face to 'wife' (20 faces; the least clear face was replaced)"
+        assert F.result_line({"kind": kind, "ok": False, "reason": "rejected_low",
+                              "name": "wife", "count": 20}) == (
+            "that face is not as clear as the faces already stored for 'wife' (20 faces) - try a clearer picture")
         for reason, want in reasons:
             assert F.result_line({"kind": kind, "ok": False, "reason": reason,
                                   "detail": ""}) == want, (kind, reason)

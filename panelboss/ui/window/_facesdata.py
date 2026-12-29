@@ -89,12 +89,24 @@ def result_line(res):
                     name, count)
             if reason == "added":
                 return "added a face to '%s' (%d faces)" % (name, count)
-            if reason == "added_rotated":
-                return ("added a face to '%s' (%d faces; oldest replaced)"
+            if reason == "replaced_duplicate":
+                return ("refreshed a face for '%s' (%d faces)"
                         % (name, count))
+            if reason == "duplicate":
+                return "'%s' already has that face (%d faces)" % (name, count)
+            if reason == "replaced_worst":
+                return ("added a face to '%s' (%d faces; the least clear face "
+                        "was replaced)" % (name, count))
         else:
             if reason == "no_face":
                 return "no face found - face the camera and try again"
+            if reason == "low_quality":
+                return ("the face is too small or blurred - move closer, "
+                        "hold still and face the camera, then try again")
+            if reason == "rejected_low":
+                return ("that face is not as clear as the faces already "
+                        "stored for '%s' (%d faces) - try a clearer picture"
+                        % (name, count or 0))
             if reason == "no_frame":
                 return ("camera did not deliver a frame - close other camera "
                         "apps and try again")

@@ -1,6 +1,6 @@
 """Optional named-face identity on YuNet + SFace (presence push v2 'who').
 
-SIZE LAW header: one module (~300 lines, under the ~450 line cap) holding the
+SIZE LAW header: one module (~400 lines, under the ~450 line cap) holding the
 sha256-pinned model loader, the atomic multi-template enrollment gallery and
 the recognition seam - splitting storage and detector wrappers would cost
 more than it saves. Failure paths: missing/tampered/small models, missing
@@ -36,8 +36,26 @@ DETECT_NMS = 0.3
 DETECT_TOP_K = 5000
 DEFAULT_THRESHOLD = 0.363
 DEFAULT_MARGIN = 0.05
-STORE_VERSION = 2
-MAX_TEMPLATES_PER_NAME = 5
+STORE_VERSION = 3
+MAX_TEMPLATES_PER_NAME = 20
+MIN_FACE_SIDE = 80            # px, short side (min(w,h)) of the YuNet box
+MIN_SHARPNESS = 0.025         # relative energy removed by a sigma-2 blur of
+                              # the z-scored 112x112 gray face crop
+SHARPNESS_SIGMA = 2.0
+SHARPNESS_SIZE = 112
+QUALITY_SIDE_REF = 160.0      # quality size factor reference (thumb cap px)
+NEAR_DUPLICATE_COS = 0.90     # duplicate-template cosine
+QUALITY_KEY_PREFIX = "__q__"
+ENROLL_LOG = {
+    "enrolled": "identity: enrolled %r (%d faces)",
+    "added": "identity: added template for %r (%d faces)",
+    "replaced_duplicate": "identity: refreshed template for %r (%d faces)",
+    "duplicate": "identity: duplicate template for %r skipped (%d faces)",
+    "replaced_worst": ("identity: added template for %r (%d faces; least "
+                       "clear replaced)"),
+    "rejected_low": ("identity: rejected a low-quality template for %r "
+                     "(%d faces)"),
+}
 
 
 def _sha256(path):
@@ -56,6 +74,33 @@ def _unit(vec):
     return arr / n
 
 
+def quality_of_crop(crop, min_side):
+    """Face-crop quality gate: size + re-blur sharpness; never raises."""
+    zeros = {"ok": False, "min_side": 0.0, "sharpness": 0.0, "quality": 0.0}
+    try:
+        if (crop is None or not hasattr(crop, "shape") or crop.size == 0
+                or min(crop.shape[:2]) < 2):
+            return zeros
+        import cv2
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        n = cv2.resize(gray, (SHARPNESS_SIZE, SHARPNESS_SIZE),
+                       interpolation=cv2.INTER_AREA)
+        std = float(n.std()); side = float(min_side)
+        if not np.isfinite(std) or std < 1.0:
+            return {"ok": False, "min_side": side, "sharpness": 0.0,
+                    "quality": 0.0}
+        z = (n - float(n.mean())) / std
+        blur = cv2.GaussianBlur(z, (0, 0), SHARPNESS_SIGMA)
+        sharpness = float(np.var(z - blur) / (np.var(z) + 1e-6))
+        quality = sharpness * float(min(1.0, max(0.0, side / QUALITY_SIDE_REF)))
+        ok = (side >= MIN_FACE_SIDE and sharpness >= MIN_SHARPNESS)
+        return {"ok": bool(ok), "min_side": side, "sharpness": sharpness,
+                "quality": quality}
+    except Exception:
+        log.exception("identity: quality_of_crop failed")
+        return zeros
+
+
 def clean_name(raw):
     """Trimmed non-empty <=40 char printable name; '' if invalid/reserved."""
     if not isinstance(raw, str):
@@ -70,9 +115,11 @@ def clean_name(raw):
 class IdentityStore:
     """Gallery of (n, 128) float32 unit-norm embeddings keyed by name.
 
-    Multiple templates per name are stored in one row array; enrollment adds
-    a row and rotates FIFO at MAX_TEMPLATES_PER_NAME. Atomic tmp +
-    os.replace (faces.py:28,52-65) and an RLock around the stored dict: a
+    Multiple templates per name are stored in one row array with a parallel
+    per-row quality array; enrollment keeps up to MAX_TEMPLATES_PER_NAME
+    clear looks, skipping near-duplicates and replacing the least clear row.
+    Atomic tmp + os.replace (faces.py:28,52-65) and an RLock around the
+    stored dict: a
     torn or half-written npz must never reach a reader. No images are ever
     persisted; 'no match' and uncertain margins fail closed.
     """
@@ -81,15 +128,20 @@ class IdentityStore:
         self._lock = threading.RLock()
         self.db = (db_path if db_path is not None
                    else os.path.join(config.CONFIG_DIR, DB_NAME))
-        self.stored = self._load()
+        self.stored, self.quality = self._load()
 
     def _load(self):
+        out = {}
+        quality = {}
         if os.path.exists(self.db):
             with self._lock:
                 data = np.load(self.db, allow_pickle=True)
-                out = {}
                 for k in data.files:
                     if k == "__version__":
+                        continue
+                    if k.startswith(QUALITY_KEY_PREFIX):
+                        q = np.asarray(data[k], np.float32).reshape(-1)
+                        quality[str(k)[len(QUALITY_KEY_PREFIX):]] = q
                         continue
                     arr = np.asarray(data[k], np.float32)
                     if arr.size > 0 and arr.size % 128 == 0:
@@ -97,8 +149,13 @@ class IdentityStore:
                     else:
                         log.warning("identity: skipped junk gallery key %r "
                                     "(size %s)", k, arr.size)
-                return out
-        return {}
+        for name, arr in out.items():
+            q = quality.get(name)
+            if (q is None or q.size != arr.shape[0]
+                    or not np.all(np.isfinite(q))):
+                q = np.zeros(arr.shape[0], np.float32)
+            quality[name] = q.astype(np.float32)
+        return out, {name: quality[name] for name in out}
 
     def _save(self):
         with self._lock:
@@ -107,7 +164,9 @@ class IdentityStore:
             tmp = self.db + (".tmp.%d.npz" % os.getpid())
             try:
                 np.savez(tmp, __version__=np.array(STORE_VERSION, np.int32),
-                         **{name: self.stored[name] for name in self.stored})
+                         **{name: self.stored[name] for name in self.stored},
+                         **{QUALITY_KEY_PREFIX + name: self.quality[name]
+                            for name in self.stored})
                 os.replace(tmp, self.db)
             except Exception:
                 try:
@@ -116,30 +175,65 @@ class IdentityStore:
                     pass
                 raise
 
-    def enroll(self, name, embed):
-        """Append a normalized template (FIFO cap); ValueError on bad norm."""
+    def enroll(self, name, embed, quality=0.0):
+        """Add a normalized template; quality-ranked cap, dedupe refresh."""
         vec = _unit(embed)
         if vec is None:
             raise ValueError("identity: zero or NaN-norm embedding for %r"
                              % (name,))
+        q = float(quality)
+        if not np.isfinite(q):
+            q = 0.0
         with self._lock:
             existing = self.stored.get(name)
-            arr = (vec.reshape(1, 128) if existing is None
-                   else np.vstack([existing.reshape(-1, 128),
-                                   vec.reshape(1, 128)]))
-            rotated = len(arr) > MAX_TEMPLATES_PER_NAME
-            if rotated:
-                arr = arr[1:]
-            reason = ("enrolled" if existing is None
-                      else ("added_rotated" if rotated else "added"))
+            if existing is None:
+                self.stored[name] = vec.reshape(1, 128).astype(np.float32)
+                self.quality[name] = np.array([q], np.float32)
+                self._save()
+                return {"name": name, "reason": "enrolled", "count": 1}
+            arr = existing.reshape(-1, 128).copy()
+            n = arr.shape[0]
+            qarr = self.quality.get(name)
+            if qarr is None or qarr.size != n:
+                qarr = np.zeros(n, np.float32)
+            else:
+                qarr = np.asarray(qarr, np.float32).reshape(-1).copy()
+            sims = arr @ vec
+            dup = -1
+            if (np.all(np.isfinite(sims)) and sims.size
+                    and float(np.max(sims)) >= NEAR_DUPLICATE_COS):
+                dup = int(np.argmax(sims))
+            if dup >= 0:
+                if q > qarr[dup]:
+                    arr[dup] = vec
+                    qarr[dup] = q
+                    reason = "replaced_duplicate"
+                else:
+                    reason = "duplicate"
+                count = n
+            elif n < MAX_TEMPLATES_PER_NAME:
+                arr = np.vstack([arr, vec.reshape(1, 128)])
+                qarr = np.concatenate([qarr, np.array([q], np.float32)])
+                reason = "added"
+                count = n + 1
+            else:
+                worst = int(np.argmin(qarr))
+                if q > qarr[worst]:
+                    arr[worst] = vec
+                    qarr[worst] = q
+                    reason = "replaced_worst"
+                else:
+                    reason = "rejected_low"
+                count = n
             self.stored[name] = arr.astype(np.float32)
+            self.quality[name] = np.asarray(qarr, np.float32)
             self._save()
-            return {"name": name, "reason": reason,
-                    "count": int(arr.shape[0])}
+            return {"name": name, "reason": reason, "count": count}
 
     def remove(self, name):
         with self._lock:
             existed = self.stored.pop(name, None) is not None
+            self.quality.pop(name, None)
             if existed:
                 self._save()
             return existed
@@ -253,11 +347,45 @@ class FaceIdentity:
             return np.zeros(feat.shape, np.float32)
         return feat / n
 
+    def assess_face(self, frame, row):
+        """Quality gate on the clamped frame crop at a YuNet row (test seam)."""
+        try:
+            x, y, w, h = [int(v) for v in row[:4]]
+            fh, fw = frame.shape[:2]
+            x = max(0, min(x, fw))
+            y = max(0, min(y, fh))
+            w = max(0, min(w, fw - x))
+            h = max(0, min(h, fh - y))
+            side = float(min(w, h))
+            crop = frame[y:y + h, x:x + w]
+            return quality_of_crop(crop, side)
+        except Exception:
+            log.exception("identity: assess_face failed")
+            return {"ok": False, "min_side": 0.0, "sharpness": 0.0,
+                    "quality": 0.0}
+
+    def assess_shot(self, path):
+        """Quality gate on a saved unknown screenshot file (test seam)."""
+        try:
+            import cv2
+            img = cv2.imread(path)
+            if img is None:
+                return {"ok": False, "min_side": 0.0, "sharpness": 0.0,
+                        "quality": 0.0}
+            return quality_of_crop(img, float(min(img.shape[:2])))
+        except Exception:
+            log.exception("identity: assess_shot failed")
+            return {"ok": False, "min_side": 0.0, "sharpness": 0.0,
+                    "quality": 0.0}
+
     def identify(self, frame):
         """Sorted unique matched enrolled names; unsure = no name."""
         rows = self.detect_faces(frame)
         found = set()
         for row in rows:
+            q = self.assess_face(frame, row)
+            if not q["ok"]:
+                continue
             vec = self.embed_face(frame, row)
             name = self.store.match(vec, self.threshold, self.margin)
             if name:
@@ -270,6 +398,9 @@ class FaceIdentity:
         found = set()
         save = bool((self.cfg or {}).get("save_unknown"))
         for row in rows:
+            q = self.assess_face(frame, row)
+            if not q["ok"]:
+                continue
             vec = self.embed_face(frame, row)
             name = self.store.match(vec, self.threshold, self.margin)
             if name:
@@ -283,26 +414,29 @@ class FaceIdentity:
 
     @staticmethod
     def _log_enroll(name, result):
-        if result["reason"] == "enrolled":
-            log.info("identity: enrolled %r (%d faces)", name, result["count"])
-        else:
-            log.info("identity: added template for %r (%d faces)",
-                     name, result["count"])
+        fmt = ENROLL_LOG.get(result["reason"], ENROLL_LOG["added"])
+        log.info(fmt, name, result["count"])
 
     def enroll_from_frame(self, frame, name):
-        """Enroll the largest detected face; RuntimeError if none found."""
+        """Enroll the clearest passing face; RuntimeError if none pass."""
         rows = np.asarray(self.detect_faces(frame), np.float32).reshape(-1, 15)
         if not len(rows):
             raise RuntimeError("no face found; face the camera and try again")
-        best = max(range(len(rows)), key=lambda i: rows[i][2] * rows[i][3])
-        vec = self.embed_face(frame, rows[best])
-        result = self.store.enroll(name, vec)
+        passing = [(row, self.assess_face(frame, row)) for row in rows]
+        passing = [(row, q) for row, q in passing if q.get("ok")]
+        if not passing:
+            raise RuntimeError("the face is too small or blurred - move "
+                               "closer, hold still and face the camera, "
+                               "then try again")
+        best_row, best_q = max(passing, key=lambda pair: pair[1]["quality"])
+        vec = self.embed_face(frame, best_row)
+        result = self.store.enroll(name, vec, quality=best_q["quality"])
         self._log_enroll(name, result)
         return result
 
-    def enroll_embedding(self, name, embed):
+    def enroll_embedding(self, name, embed, quality=0.0):
         """Enroll a supplied normalized embedding; shared assign helper."""
-        result = self.store.enroll(name, embed)
+        result = self.store.enroll(name, embed, quality=quality)
         self._log_enroll(name, result)
         return result
 

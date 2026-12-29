@@ -795,6 +795,35 @@ def _enroll(cfg, name):
     return 0
 
 
+CLI_ENROLL_SECONDS = 5.0
+CLI_ENROLL_POLL = 0.1
+
+
+def _capture_enroll(rec, cam, clean, seconds=CLI_ENROLL_SECONDS):
+    """Try frames until one passes the quality gate; -> (result, err)."""
+    deadline = time.monotonic() + float(seconds)
+    last = ""
+    while time.monotonic() < deadline:
+        frame = cam.read()
+        if frame is None:
+            time.sleep(CLI_ENROLL_POLL)
+            continue
+        try:
+            result = rec.enroll_from_frame(frame, clean)
+            return result, ""
+        except RuntimeError as exc:
+            msg = str(exc)
+            low = msg.lower()
+            if "no face" in low or "too small or blurred" in low:
+                last = msg
+                time.sleep(CLI_ENROLL_POLL)
+                continue
+            return None, msg
+        except Exception as exc:
+            return None, str(exc)
+    return None, (last or "no camera frame; face the camera and try again")
+
+
 def _identity(cfg, name, remove=False):
     """Enroll, list or remove named identities (frozen: timeout_notice)."""
     log = logging.getLogger("identity")
@@ -835,19 +864,26 @@ def _identity(cfg, name, remove=False):
         cam = camera.open_camera(cfg["camera"])
         try:
             cam.warm_up()
-            frame = cam.read()
+            result, err = _capture_enroll(rec, cam, clean)
         finally:
             cam.release()
-        if frame is None:
-            _done("identity: no camera frame; face the camera and try again",
+        if result is None:
+            _done("identity: " + err, "error")
+            return 1
+        reason = result["reason"]
+        if reason == "rejected_low":
+            _done("identity: that face is not as clear as the faces already "
+                  "stored for %r - try again in better light" % clean,
                   "error")
             return 1
-        try:
-            result = rec.enroll_from_frame(frame, clean)
-        except Exception as exc:
-            _done("identity: enroll failed: %s" % exc, "error")
-            return 1
-        _done("identity: enrolled %r (%d faces)" % (clean, result["count"]))
+        if reason == "enrolled":
+            _done("identity: enrolled %r (%d faces)" % (clean, result["count"]))
+        elif reason == "duplicate":
+            _done("identity: %r already has that face (%d faces)"
+                  % (clean, result["count"]))
+        else:
+            _done("identity: added a face to %r (%d faces)"
+                  % (clean, result["count"]))
         return 0
     names = rec.names()
     entries = ["%s (%d)" % (n, rec.count(n)) for n in names]

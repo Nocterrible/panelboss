@@ -2,9 +2,10 @@
 
 The daemon build worker hands its result back through the tray queue so
 FaceIdentity (and its model loads) never run on the UI/camera thread.
-Pending enrollment waits for a fresh frame without blocking the tick:
-the preview lease is pinned on every wait, and a 20 s deadline posts a
-no_frame result rather than hanging.
+Pending enrollment waits for a fresh frame good enough to pass the face
+quality gate without blocking the tick: the preview lease is pinned on
+every wait, and a 20 s deadline posts the last failure reason (or
+no_frame when no frame arrived) rather than hanging.
 
 SIZE LAW: ~250 lines in one seam (all identity lifecycle handlers share
 one failure-result contract via _post_identity_result); splitting the
@@ -12,6 +13,7 @@ result posts across files would duplicate that contract.
 """
 
 import logging
+import os
 import threading
 import time
 
@@ -179,7 +181,8 @@ class _IdentityMixin:
         now = time.monotonic()
         if now > pend["deadline"]:
             self._identity_pending = None
-            self._post_identity_result("enroll", False, "no_frame",
+            reason = pend.get("last_reason") or "no_frame"
+            self._post_identity_result("enroll", False, reason,
                                        name=pend["name"])
             return
         self.preview_until = max(self.preview_until, time.monotonic() + 1.0)
@@ -199,21 +202,33 @@ class _IdentityMixin:
         slot = framebox.get() if framebox is not None else None
         if slot is None or (time.monotonic() - slot[3]) > 1.5:
             return
+        if pend.get("last_ts") == slot[3]:
+            return
+        pend["last_ts"] = slot[3]
         frame = slot[0]
-        self._identity_pending = None
         try:
             result = ident.enroll_from_frame(frame, pend["name"])
         except RuntimeError as exc:
             msg = str(exc)
-            reason = ("no_face" if "no face" in msg.lower() else "error")
-            self._post_identity_result("enroll", False, reason,
+            low = msg.lower()
+            if "no face" in low:
+                pend["last_reason"] = "no_face"
+                return
+            if "too small or blurred" in low:
+                pend["last_reason"] = "low_quality"
+                return
+            self._identity_pending = None
+            self._post_identity_result("enroll", False, "error",
                                        name=pend["name"], detail=msg)
             return
         except Exception as exc:
+            self._identity_pending = None
             self._post_identity_result("enroll", False, "error",
                                        name=pend["name"], detail=str(exc))
             return
-        self._post_identity_result("enroll", True, result["reason"],
+        self._identity_pending = None
+        ok = (result["reason"] != "rejected_low")
+        self._post_identity_result("enroll", ok, result["reason"],
                                    name=result["name"],
                                    count=result["count"])
 
@@ -242,11 +257,22 @@ class _IdentityMixin:
         if row is None:
             self._post_identity_result("shot", False, "gone", name=name)
             return
+        path = os.path.join(shots.root, row["file"])
+        q = ident.assess_shot(path)
+        if not q.get("ok"):
+            self._post_identity_result("shot", False, "low_quality",
+                                       name=name)
+            return
         try:
-            result = ident.enroll_embedding(name, row["embed"])
+            result = ident.enroll_embedding(name, row["embed"],
+                                            quality=q.get("quality", 0.0))
         except Exception as exc:
             self._post_identity_result("shot", False, "error",
                                        name=name, detail=str(exc))
+            return
+        if result["reason"] == "rejected_low":
+            self._post_identity_result("shot", False, "rejected_low",
+                                       name=name, count=result["count"])
             return
         try:
             shots.remove(shot_id)

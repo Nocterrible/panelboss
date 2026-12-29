@@ -116,10 +116,13 @@ assert s3b.names() == ["friend", "wife"]
 assert np.array_equal(s3b.stored["wife"].reshape(-1), a)
 assert np.array_equal(s3b.stored["friend"].reshape(-1), b)
 with np.load(db3, allow_pickle=True) as loaded:
-    assert sorted(loaded.files) == ["__version__", "friend", "wife"]
-    assert int(loaded["__version__"]) == identity_module.STORE_VERSION == 2
+    assert sorted(loaded.files) == ["__q__friend", "__q__wife", "__version__", "friend", "wife"]
+    assert int(loaded["__version__"]) == identity_module.STORE_VERSION == 3
     assert loaded["wife"].shape == (1, 128) and loaded["wife"].dtype == np.float32
     assert loaded["friend"].shape == (1, 128) and loaded["friend"].dtype == np.float32
+    for n in ("wife", "friend"):
+        q = loaded["__q__" + n]
+        assert q.shape == (1,) and q.dtype == np.float32 and float(q[0]) == 0.0
 s3b.remove("friend")
 assert identity_module.IdentityStore(db3).names() == ["wife"]
 _orig_savez = np.savez
@@ -154,14 +157,20 @@ fi4.detect_faces = lambda frame: (np.asarray(frame[0], np.float32).reshape(-1, 1
                                   if len(frame[0]) else
                                   np.zeros((0, 15), np.float32))
 fi4.embed_face = lambda frame, row: np.asarray(row, np.float32)
+fi4.assess_face = lambda frame, row: (
+    {"ok": False, "min_side": 10.0, "sharpness": 0.01, "quality": 0.001}
+    if int(round(float(np.asarray(row, np.float32).reshape(-1)[14]))) == 7
+    else {"ok": True, "min_side": 100.0, "sharpness": 0.05, "quality": 0.05})
 fi4.store = _FakeStore({1: "wife", 2: "friend", 3: "wife"})
 assert fi4.identify(([_row(3), _row(1), _row(2)],)) == ["friend", "wife"]
 fi4.store = _FakeStore({1: "wife"})
 assert fi4.identify(([_row(9)],)) == []
 fi4.store = _FakeStore({1: None})
 assert fi4.identify(([_row(1)],)) == []
+fi4.store = _FakeStore({7: "wife"})
+assert fi4.identify(([_row(7)],)) == []                 # below-gate row blocked
 assert fi4.identify(([],)) == []
-print("pin 4 synthetic identify() sorted set + unknown/tie/empty OK")
+print("pin 4 synthetic identify() sorted set + unknown/tie/empty + below-gate OK")
 
 # 5) v2 payload: exact seven keys, always-present who
 keys5 = ["reason", "score", "source", "state", "ts", "version", "who"]

@@ -92,7 +92,8 @@ $suites = 'startup_test.py', 'hold_test.py', 'motion_test.py',
                                       # isolation and real state seams
     'presence_identity_test.py',      # wave presence-identity-041: named-face
                                       # identity pins, matcher, payload v2
-    'faces_ui_test.py'                # faces-flyout-042: faces flyout pins (AI store, unknown shots, state, data, Tk dialog)
+    'faces_ui_test.py',                # faces-flyout-042: faces flyout pins (AI store, unknown shots, state, data, Tk dialog)
+    'identity_quality_test.py'         # face-quality-044: face quality gate, gallery v3, good-frame enrol, assign refusal
 $dir = Join-Path $root "scripts"
 # ledger 16: the log must be attributable - tip stamp at the head,
 # and DIRTY when the tested worktree differs from it (a stamp that
