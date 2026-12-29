@@ -1977,11 +1977,15 @@ ok("the taskbar pin, headless: the strip's perch above the tray, band-" \
 # with bars it must see one.
 import ctypes as _ct
 import panelboss.taskbar                          # noqa: E402  poison
-# Honest label (reviewer, Oct 25): this asserts the POST-POISON SHARED
-# state - whichever declarant imported last wins the live object, so a
-# REGRESSED dimmer could still pass it. The SRC check below is the
-# dimmer own tombstone; the eye probe is the behavioral guard (it
-# passes vacuously on a desk with no bars - noted, not papered).
+# Honest label (reviewer, Oct 25; QA gate face-quality-044, Dec 29): this
+# asserts the POST-POISON SHARED state - whichever declarant imported last
+# wins the live object, so a REGRESSED dimmer could still pass it. The SRC
+# check below is the dimmer own tombstone; the eye probe below is the
+# behavioral guard, MADE DETERMINISTIC Dec 29: the desk's real Shell_TrayWnd
+# can be hidden (no explorer.exe; topbar.exe's hidden Shell_TrayWnd), and
+# the eye rightly skips invisible trays while the witness hider._bars()
+# does not check visibility. The control forces the enumeration seams:
+# a visible tray over the piece's row MUST be seen, a hidden one MUST NOT.
 assert _ct.windll.user32.GetClassNameW.argtypes == [
     _ct.c_void_p, _ct.c_wchar_p, _ct.c_int], \
     "the 2-arg declaration lost the import-order race again - " \
@@ -1991,11 +1995,39 @@ assert ("c_void_p" in _gcseg and "c_wchar_p" in _gcseg
         and "c_int" in _gcseg), \
     "dimmer.py OWN declaration grew short again - the shared" \
     "-object assertion above cannot see it (last-import-wins)"
-assert dimmer._tray_above(BAR_A) or dimmer._tray_above(
-    (3840, 2128, 3840, 32)) or dimmer._tray_above((-3840, 2128,
-                                                   3840, 32)) \
-    or not dimmer._bar_rects(), \
-    "the eye walked empty over a desk that HAS bars (the poison order)"
+_SAVED_TRAY = (dimmer._u32.EnumWindows, dimmer._u32.IsWindowVisible,
+               dimmer._u32.GetClassNameW, dimmer._u32.GetWindowRect,
+               dict(dimmer._TRAY_CACHE))
+_FAKE_TRAY = 0x7A7A
+
+
+def _fake_gc(hwnd, buf, count):        # 3 args ON PURPOSE: the Oct-25
+    buf.value = "Shell_TrayWnd"        # poison was a 2-arg call TypeError
+    return len("Shell_TrayWnd")
+
+
+def _fake_rect(hwnd, ptr):
+    r = ptr._obj
+    r.l, r.t, r.r, r.b = 0, 2128, 3840, 2160
+    return 1
+
+
+try:
+    dimmer._u32.IsWindowVisible = lambda h: 1
+    dimmer._u32.GetClassNameW = _fake_gc
+    dimmer._u32.GetWindowRect = _fake_rect
+    dimmer._u32.EnumWindows = lambda cb, l: (cb(_FAKE_TRAY, l), 1)[1]
+    dimmer._TRAY_CACHE.update(until=0.0, rows=[])
+    assert dimmer._tray_above(BAR_A) == _FAKE_TRAY, \
+        "the eye ignored a VISIBLE tray over its own row (the poison order)"
+    dimmer._TRAY_CACHE.update(until=0.0, rows=[])
+    dimmer._u32.IsWindowVisible = lambda h: 0
+    assert dimmer._tray_above(BAR_A) is None, \
+        "a HIDDEN tray must stay invisible to the eye (the hidden-topbar desk)"
+finally:
+    (dimmer._u32.EnumWindows, dimmer._u32.IsWindowVisible,
+     dimmer._u32.GetClassNameW, dimmer._u32.GetWindowRect) = _SAVED_TRAY[:4]
+    dimmer._TRAY_CACHE.update(_SAVED_TRAY[4])
 ok("the class lookup carries its full signature: the tray eye survives "
    "the taskbar import (the last-import-wins landmine, pinned)")
 
